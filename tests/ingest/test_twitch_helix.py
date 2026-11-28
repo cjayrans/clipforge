@@ -239,3 +239,15 @@ async def test_non_owner_add_press_changes_nothing(
     session.expire_all()
     assert session.get(VodProposalRow, row_id).decision == "pending"
     assert session.scalars(select(SourceRow)).all() == []
+
+
+def test_add_stores_the_vods_recording_time(helix: Any, session: Session, settings: Settings, factory: Factory) -> None:
+    """finder-v3 (invariant 13 recency): the proposed VOD's creation time becomes sources.recorded_at."""
+    campaign(factory)
+    discover_vods(session, settings, client=HelixClient("cid", "secret"), now=NOW)
+    first = session.scalars(select(VodProposalRow).order_by(VodProposalRow.id)).first()
+    assert first is not None
+    decide(session, settings, first.id, add=True, now=NOW)
+    src = session.get(SourceRow, first.source_id)
+    assert src is not None
+    assert src.recorded_at == first.vod_created_at

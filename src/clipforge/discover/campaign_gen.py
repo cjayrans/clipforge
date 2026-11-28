@@ -20,7 +20,7 @@ from clipforge.config import Settings
 from clipforge.db import CampaignRow
 from clipforge.discover.directory import Detail
 from clipforge.ingest import registry
-from clipforge.schemas import CampaignIn, CampaignRule, CampaignStatus, Marketplace, Platform, RuleVerdict
+from clipforge.schemas import CampaignIn, CampaignRule, CampaignStatus, Marketplace, Platform, RuleVerdict, slugify
 
 CAMPAIGNS_DIR = "campaigns"
 
@@ -112,13 +112,24 @@ def write_campaign_json(campaign: CampaignIn, data_dir: Path) -> Path:
 
 
 def distinct_name(session: Session, campaign: CampaignIn) -> CampaignIn:
-    """A discovered campaign whose title slugs like an existing, different campaign gets the campaign id appended,
-    so `upsert_campaign` (which matches by slug) never re-points another campaign's links, footage or rules."""
-    row = session.scalar(select(CampaignRow).where(CampaignRow.slug == campaign.slug))
-    if row is None or row.url == str(campaign.url) or row.source_page_url == str(campaign.url):
+    """A discovered campaign whose title slugs like an existing, different campaign gets the campaign id appended
+    (the title cut first so the suffix always survives, and again with a counter until the slug is free), so
+    `upsert_campaign` (which matches by slug) never re-points another campaign's links, footage or rules."""
+    url = str(campaign.url)
+
+    def taken(name: str) -> bool:
+        row = session.scalar(select(CampaignRow).where(CampaignRow.slug == slugify(name)))
+        return row is not None and row.url != url and row.source_page_url != url
+
+    if not taken(campaign.name):
         return campaign
-    tail = str(campaign.url).rstrip("/").rsplit("/", 1)[-1][:8]
-    return campaign.model_copy(update={"name": f"{campaign.name} ({tail})"[:200]})
+    tail = url.rstrip("/").rsplit("/", 1)[-1][:8]
+    for n in range(1, 100):
+        suffix = f" ({tail})" if n == 1 else f" ({tail}-{n})"
+        name = campaign.name[: 200 - len(suffix)] + suffix
+        if not taken(name):
+            return campaign.model_copy(update={"name": name})
+    raise ValueError(f"no free campaign name for {campaign.name!r}")
 
 
 def register(

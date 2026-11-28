@@ -157,7 +157,7 @@ Full notes in `docs/research/gemini-video-verified.md`.
 
 ## Tests
 
-- 1705 passed, 19 skipped (`make lint test`).
+- 1711 passed, 19 skipped (`make lint test`).
 - `mypy --strict` is clean on schemas/compliance.
 - 105 tests passed inside the branch image, including the real-ffmpeg window cut and skim proxy.
 - Headless Chromium launches in the image as the `clipforge` user.
@@ -181,7 +181,13 @@ The compliance-reviewer subagent found 6 blocking issues. Five are fixed, with t
 - **B1:** auto-submit only runs in live publish mode; private test posts are never submitted.
 - **B2:** any browser error halts like a stop, and a failed join is recorded and never retried.
 - **B3:** the recency rule checks the VOD's recorded time (new `sources.recorded_at`) in QA and before publishing,
-  and the pre-publish gate now has dispatcher tests.
+  and the pre-publish gate now has dispatcher tests (length, overlay manifest, old footage, unknown recording
+  time, recent footage still posts).
+  The recording time is stored from the yt-dlp timestamp, a proposal's Add and the chat link, each with a test. A
+  second review pass confirmed all five fixes and found no new blocking problems.
+  **Behaviour change:** new Boeshi sources now carry their VOD time, so a Boeshi clip whose VOD is more than 7
+  days old when it is QA'd or published is refused (the brief's recent-VODs rule). Before, it was only checked
+  when the VOD was proposed.
 - **B4:** discovery's HTTP client refuses redirects off contentrewards.com.
 - **B5:** a discovered campaign with the same title as an existing one gets its own slug.
 
@@ -201,6 +207,12 @@ Not done: S5 (checking the element type before filling; the selector check and t
 S7 (blocking third-party requests in the browser).
 
 ## Known limits
+
+- Auto-submit checks the publish mode at submit time, not the mode each post was made in. Switching from private
+  to live within 30 minutes of a private test post could submit that post. Don't switch modes inside a post's
+  30-minute window (or let me record the mode per post).
+- A discovered campaign with supplied (Drive/Dropbox) footage and a recency rule has no recording time, so its
+  clips fail QA (fails closed).
 
 - Join and submit selectors are unverified (see above).
 - Skim-only moments score at most 60 under the 0.4/0.6 blend until it is re-fitted.

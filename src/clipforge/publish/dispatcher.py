@@ -301,6 +301,8 @@ def assert_campaign_rules_for(
     campaign: Campaign,
     platforms: Sequence[Platform],
     source_recorded_at: datetime | None = None,
+    *,
+    now: datetime | None = None,
 ) -> None:
     """Invariant 13 before publishing: the clip as it will go out (normalized captions, length, and for a campaign
     with an overlay its render manifest) against the campaign's rules. An overlay campaign whose clip has no readable
@@ -321,7 +323,7 @@ def assert_campaign_rules_for(
             continue  # refused per platform below with its own alert (invariant 2), as before
     assert_campaign_rules(
         campaign, status=campaign.status, duration_s=clip.duration_s or 0.0, captions=captions, manifest=manifest,
-        source_recorded_at=source_recorded_at,
+        source_recorded_at=source_recorded_at, now=now,
     )  # fmt: skip
 
 
@@ -516,7 +518,7 @@ def _dispatch_slot(
         return []
     platforms = _eligible_platforms(settings, campaign, account)
     try:
-        assert_campaign_rules_for(clip, lin.candidate, campaign, platforms, lin.source.recorded_at)  # inv. 13
+        assert_campaign_rules_for(clip, lin.candidate, campaign, platforms, lin.source.recorded_at, now=now)  # inv. 13
     except ComplianceError as exc:
         _release(session, evening, clip, str(exc))
         alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, f"clip {clip.id} not published: {exc}")

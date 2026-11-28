@@ -272,3 +272,14 @@ def test_old_chat_logs_are_deleted(settings: Settings, db: sessionmaker[Session]
         row = s.get(ChatStreamRow, rid)
         assert row is not None
         assert row.path == ""
+
+
+def test_a_linked_vod_source_gets_its_recording_time(
+    settings: Settings, db: sessionmaker[Session], campaign: int
+) -> None:
+    _ended_row(db, ended=T0 + timedelta(hours=4))
+    helix = FakeHelix()
+    helix.vods = [_vod("s1")]
+    link.link_ended(db, settings, helix, now=T0 + timedelta(hours=4, minutes=5))  # type: ignore[arg-type]
+    with session_scope(db) as s:
+        assert s.scalars(select(SourceRow)).one().recorded_at == T0

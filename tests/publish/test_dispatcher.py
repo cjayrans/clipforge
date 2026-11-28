@@ -35,6 +35,7 @@ from clipforge.publish.dispatcher import (
     poll_pending_posts,
     url_poll_due,
 )
+from clipforge.publish.queries import lineage
 from clipforge.publish.repair import repair_failed_posts
 from clipforge.publish.upload_post import BASE_URL, UploadPostClient
 from clipforge.schemas import ApprovalDecision, ClipState, Platform, PostState, RejectReason
@@ -898,3 +899,42 @@ def test_an_overlay_campaign_without_the_render_manifest_is_refused(
     dispatch_due_slots(session, settings, FIRST_SLOT)
     assert posts(session, clip) == []
     assert any("render manifest" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def _recent_only(factory: Factory, session: Session, recorded_at: datetime | None) -> ClipRow:
+    from clipforge.schemas import CampaignRule, RuleCategory, RuleVerdict
+
+    rule = CampaignRule(text="Only clips from the last 7 days", category=RuleCategory.RECENCY_WINDOW,
+                        capability="recency_days", params={"days": 7}, verdict=RuleVerdict.SUPPORTED)  # fmt: skip
+    clip = approved_clip(factory, session, recent_vod_days=7, allow_stream_download=True, rules=[rule.model_dump()])
+    lineage(session, clip).source.recorded_at = recorded_at
+    session.flush()
+    return clip
+
+
+def test_footage_older_than_the_campaigns_window_is_never_posted(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """Invariant 13 (review B3): a discovered recent-only campaign; the VOD is 35 days old at the slot."""
+    clip = _recent_only(factory, session, FIRST_SLOT - timedelta(days=35))
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("35 days old" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def test_unknown_recording_time_on_a_discovered_recent_only_campaign_is_refused(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    clip = _recent_only(factory, session, None)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("recording time is unknown" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def test_recent_footage_still_posts(factory: Factory, session: Session, settings: Settings) -> None:
+    clip = _recent_only(factory, session, FIRST_SLOT - timedelta(days=2))
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip)
