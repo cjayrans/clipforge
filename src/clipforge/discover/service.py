@@ -17,6 +17,7 @@ rows or gaps, joins nothing and sends nothing; it returns the report.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -110,6 +111,18 @@ class DiscoveryReport:
         return "\n".join(lines) + "\n"
 
 
+HIDDEN_NOTICE_RE = re.compile(
+    r"visible once you join|join to (?:unlock|see)|hidden until (?:you )?join|unlock .{0,40}(?:requirement|file|rule)",
+    re.I,
+)
+
+
+def is_hidden_notice(text: str) -> bool:
+    """The public page's notice that requirements/files show only after joining is not a rule: those requirements
+    are checked after joining (crweb/join.py), where an unsupported one pauses the campaign."""
+    return bool(HIDDEN_NOTICE_RE.search(text))
+
+
 def judge_context(settings: Settings, detail: Detail) -> JudgeContext:
     app = settings.app
     acct = app.account_sets[app.discovery.account_set or next(iter(app.account_sets))]
@@ -133,26 +146,26 @@ def judge_context(settings: Settings, detail: Detail) -> JudgeContext:
 
 
 def page_for_model(detail: Detail) -> str:
-    lst = detail.listing
-    pays = "; ".join(
-        f"{p.platform}: ${p.rate_per_1k:.2f} per 1K views, "
-        f"min ${p.min_payout_usd or 0:.2f}, max ${p.max_payout_usd or 0:.2f}"
-        for p in detail.payouts
-    )
-    return (
-        f"Title: {lst.title}\nOrganization: {lst.org}\nPlatforms: {', '.join(lst.platforms)}\nPayouts: {pays}\n"
-        f"Content types: {', '.join(detail.content_types) or 'unknown'}\nStatus: {detail.status}\n\n"
-        f"Description:\n{lst.description}\n\nPage text:\n{detail.visible_text}"
-    )
+    """What the rule model reads (the same text its quotes are checked against)."""
+    return detail.page_text
+
+
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
 def _known(session: Session, url: str) -> bool:
-    return (
-        session.scalars(
-            select(CampaignRow.id).where(or_(CampaignRow.url == url, CampaignRow.source_page_url == url))
-        ).first()
-        is not None
-    )
+    """Already registered: the same page, or the same campaign id in any of its links (a campaign joined on the
+    Whop-hosted experience has the same UUID in its whop.com link as on contentrewards.com)."""
+    m = UUID_RE.search(url)
+    conds = [CampaignRow.url == url, CampaignRow.source_page_url == url]
+    if m:
+        like = f"%{m.group(0).lower()}%"
+        conds += [
+            CampaignRow.url.ilike(like),
+            CampaignRow.submission_url.ilike(like),
+            CampaignRow.source_page_url.ilike(like),
+        ]
+    return session.scalars(select(CampaignRow.id).where(or_(*conds))).first() is not None
 
 
 def _prior(session: Session, url: str) -> DiscoveredCampaignRow | None:
@@ -188,8 +201,14 @@ def run_discovery(
             report.errors.append(f"{url}: {type(exc).__name__}: {exc}"[:300])
     report.listings = len(listings)
     checks = 0
-    for lst in listings.values():
+    excluded = [k.lower() for k in cfg.exclude_title_keywords]
+    ordered = sorted(listings.values(), key=lambda x: (-(x.rate_per_1k or 0.0), -(x.budget_left_usd or 0.0)))
+    for lst in ordered:
         screen = screen_listing(lst, cfg, ours)
+        hit = next((k for k in excluded if k in lst.title.lower()), None)
+        if hit is not None:
+            screen.reasons.append(f"title says {hit!r} (discovery.exclude_title_keywords)")
+            screen = type(screen)(False, screen.reasons)
         with session_scope(factory) as s:
             known = _known(s, lst.url)
             prior = _prior(s, lst.url)
@@ -227,7 +246,8 @@ def run_discovery(
             report.errors.append(f"{lst.url}: {exc}"[:300])
             report.items.append(Checked(lst, "error", [str(exc)[:200]]))
             continue
-        rules = judge_all(extraction.rules, judge_context(settings, detail))
+        visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
+        rules = judge_all(visible, judge_context(settings, detail))
         rate = best_rate(detail, ours)
         reasons = screen_detail(detail, cfg, ours, extraction.kind).reasons
         blocked = blocking(rules)

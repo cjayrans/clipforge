@@ -98,6 +98,7 @@ discovery:                     # nightly read of the public Content Rewards disc
   enabled: true
   directory_urls: [https://contentrewards.com/c/discover/gtavi]
   niche_keywords: [gta 6, gta vi, gtavi, gta6, grand theft auto]
+  exclude_title_keywords: [sound campaign, audio campaign, music campaign, logo campaign, "[logo", edits |]
   min_rate_per_1k: 0.75
   min_budget_left_pct: 40
   max_campaigns_checked: 10    # rule extractions (Sonnet) per night

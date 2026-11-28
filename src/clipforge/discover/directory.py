@@ -99,8 +99,19 @@ class Detail:
 
     @property
     def page_text(self) -> str:
-        """Everything a rule quote may come from: title, description and the visible page text."""
-        return "\n".join([self.listing.title, self.listing.description, self.visible_text])
+        """The text the rule model reads and every rule quote is checked against (one text for both): the page's
+        structured facts (title, platforms, payouts, status), its description and its visible text."""
+        lst = self.listing
+        pays = "; ".join(
+            f"{p.platform}: ${p.rate_per_1k:.2f} per 1K views, "
+            f"min ${p.min_payout_usd or 0:.2f}, max ${p.max_payout_usd or 0:.2f}"
+            for p in self.payouts
+        )
+        return (
+            f"Title: {lst.title}\nOrganization: {lst.org}\nPlatforms: {', '.join(lst.platforms)}\nPayouts: {pays}\n"
+            f"Content types: {', '.join(self.content_types) or 'unknown'}\nStatus: {self.status}\n\n"
+            f"Description:\n{lst.description}\n\nPage text:\n{self.visible_text}"
+        )
 
     @property
     def page_hash(self) -> str:

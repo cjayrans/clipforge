@@ -1,6 +1,6 @@
 ---
 name: rules_extract
-version: "1"
+version: "2"
 model_role: rules
 notes: "finder-v3. Sonnet reads a Content Rewards campaign page (before joining: the public page; after joining: the full brief) and lists every rule, each mapped to a pipeline capability. Structured output (output_config.format). The verdict is decided in code (discover/verdict.py), never by the model. Variables $catalogue, $categories, $page."
 ---
@@ -22,6 +22,9 @@ automated clipping pipeline can follow each one. Be complete and literal:
   say why in `why`.
 - `enhancement`: one line on what a clipping pipeline would need in order to support the rule (always fill it).
 - Payout numbers (rate per 1,000 views, minimum and maximum payout, budget) are not rules: leave them out.
+- A notice that requirements or files are visible only after joining is not a rule: leave it out (the full
+  brief is checked again after joining). A rule that points to an external document (Notion, Google Doc,
+  a website) for more rules IS a rule: list it as unclear.
 
 Capabilities:
 $catalogue

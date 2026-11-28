@@ -229,3 +229,67 @@ def test_campaign_json_and_registration(settings: Settings, db: sessionmaker[Ses
         _, status, why = campaign_gen.register(s, settings, paused, page_text=d.page_text)
         assert status is CampaignStatus.PAUSED
         assert "compliance #16" in why
+
+
+def test_a_campaign_registered_from_its_whop_link_is_known(settings: Settings, db: sessionmaker[Session]) -> None:
+    """The directory lists a campaign under contentrewards.com; the operator registered it earlier from the Whop
+    experience link with the same campaign UUID. It is never checked or joined again."""
+    from tests.support.factories import Factory
+
+    uuid = "5c01ecdb-a148-4489-ba26-5aadbbb5bf69"
+    pages = {
+        "https://contentrewards.com/c/discover/gtavi": directory(card(uuid, title="Streamer A GTA 6 Clipping")),
+        url(uuid): detail_page(uuid, description=GOOD),
+    }
+    whop = f"https://whop.com/experiences/exp_x/campaigns/{uuid}"
+    with session_scope(db) as s:
+        Factory(s).campaign(name="Hand registered", url=whop, submission_url=whop)
+    fake = FakeAnthropic(default=answer_by_page)
+    report = run_discovery(
+        settings, db, dry_run=True, directory=FakeDirectory(pages), claude=claude(fake, db, settings), now=NOW
+    )  # type: ignore[arg-type]
+    assert [c.decision for c in report.items] == ["known"]
+    assert fake.requests == []
+
+
+def test_first_real_run_regressions(settings: Settings, db: sessionmaker[Session]) -> None:
+    """From the 2026-11-28 dry run: (1) a rule quoted from the page header the model reads (Platforms: ...) is on the
+    page; (2) 'visible once you join' notices are not rules (checked after joining); (3) excluded campaign types are
+    filtered by title before any Sonnet call."""
+    pages = {
+        "https://contentrewards.com/c/discover/gtavi": directory(
+            card("a", title="Streamer A GTA 6 Clipping"), card("s", title="GTA 6 Sound Campaign")
+        ),
+        url("a"): detail_page(
+            "a", description=GOOD, visible="<p>Creator requirements 1 requirement Visible once you join</p>"
+        ),
+    }
+    rules = extraction(
+        GOOD_RULES["rules"]
+        + [
+            {
+                "text": "Platforms: instagram, tiktok, youtube",
+                "category": "platforms",
+                "capability": "platforms",
+                "params": {"platforms": ["instagram", "tiktok", "youtube"]},
+            },
+            {
+                "text": "1 requirement Visible once you join",
+                "category": "account_requirements",
+                "capability": "none",
+                "unclear": True,
+            },
+        ],
+        channels=["streamer_a"],
+    )
+    app = settings.app.model_copy(
+        update={"discovery": settings.app.discovery.model_copy(update={"exclude_title_keywords": ["sound campaign"]})}
+    )
+    s2 = Settings(app, settings.secrets, settings.env)
+    fake = FakeAnthropic(default=lambda _b: json_text(rules))
+    report = run_discovery(s2, db, dry_run=True, directory=FakeDirectory(pages), claude=claude(fake, db, s2), now=NOW)  # type: ignore[arg-type]
+    by = {c.listing.campaign_id: c for c in report.items}
+    assert by["a"].decision == "would_join", by["a"].reasons
+    assert all("Visible once you join" not in r.text for r in by["a"].rules)
+    assert by["s"].decision == "filtered"
+    assert len(fake.requests) == 1

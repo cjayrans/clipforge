@@ -48,7 +48,8 @@ def md(text: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", type=int, required=True)
+    ap.add_argument("--source", type=int, help="Source id for the finder dry run.")
+    ap.add_argument("--discover", action="store_true", help="Discovery dry run instead: check rules, join nothing.")
     ap.add_argument("--live-db", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -62,6 +63,9 @@ def main() -> int:
     dst_con.close()
     upgrade(settings.database_url)  # the copy only: the live database is never migrated by branch code
     factory = make_session_factory(make_engine(settings.database_url))
+    if args.discover:
+        return discover(settings, factory, args)
+    assert args.source is not None, "--source is required without --discover"
     with session_scope(factory) as s:
         after_id = int(s.scalar(select(func.coalesce(func.max(CostRow.id), 0))) or 0)
         source = s.get(SourceRow, args.source)
@@ -134,6 +138,29 @@ def main() -> int:
                     count_note, notes, mirrored, campaign.name, source.url)  # fmt: skip
     args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {args.out}")
+    return 0
+
+
+def discover(settings, factory, args) -> int:  # type: ignore[no-untyped-def]
+    """Discovery dry run on the copy: reads public pages, extracts and judges rules (Sonnet spend is real and is
+    mirrored to the live ledger), writes nothing else anywhere and joins nothing."""
+    from clipforge.discover.service import run_discovery
+
+    with session_scope(factory) as s:
+        after_id = int(s.scalar(select(func.coalesce(func.max(CostRow.id), 0))) or 0)
+    guard = live_guard(settings, f"sqlite:///{args.live_db}", factory, after_id)
+    t0 = time.monotonic()
+    with costs.extra_guard(guard):
+        report = run_discovery(settings, factory, dry_run=True)
+    mirrored = _mirror_costs(factory, after_id, f"sqlite:///{args.live_db}")
+    with session_scope(factory) as s:
+        spent = float(s.scalar(select(func.coalesce(func.sum(CostRow.usd), 0.0)).where(CostRow.id > after_id)) or 0.0)
+    text = report.markdown() + (
+        f"\nWall time {(time.monotonic() - t0) / 60:.1f} min; Sonnet spend ${spent:.3f} "
+        f"({mirrored} cost rows mirrored to the live ledger).\n"
+    )
+    args.out.write_text(text, encoding="utf-8")
+    print(report.summary())
     return 0
 
 

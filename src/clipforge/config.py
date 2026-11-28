@@ -139,6 +139,9 @@ class DiscoveryConfig(_Strict):
     enabled: bool = False
     directory_urls: list[str] = Field(default_factory=list, description="Public discover pages of the niche.")
     niche_keywords: list[str] = Field(default_factory=list, description="Lower-case words a niche campaign mentions.")
+    exclude_title_keywords: list[str] = Field(
+        default_factory=list, description="Campaign types we never clip, by title (sound, music, logo campaigns)."
+    )
     min_rate_per_1k: float = Field(default=0.75, ge=0)
     min_budget_left_pct: float = Field(default=40.0, ge=0, le=100)
     max_campaigns_checked: int = Field(default=10, gt=0, le=50, description="Rule extractions per night (spend).")

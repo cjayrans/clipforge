@@ -56,7 +56,9 @@ def apply_brief(
     from clipforge.discover.service import page_for_model
 
     extraction = extract_rules(claude, page_for_model(full), model=settings.app.discovery.rules_model)
-    rules = judge_all(extraction.rules, judge_context(settings, full))
+    from clipforge.discover.service import is_hidden_notice
+
+    rules = judge_all([r for r in extraction.rules if not is_hidden_notice(r.text)], judge_context(settings, full))
     campaign = campaign_gen.build_campaign(
         full, rules, settings=settings, channels_hint=channels_hint or extraction.channels, summary=extraction.summary
     )
