@@ -2,11 +2,19 @@
 
 ## 1. Overview
 
-One Docker image, two long-running services on the operator's Intel MacBook:
+One Docker image, three long-running services on the operator's Intel MacBook (plus a one-time login service):
 
 - `worker`: APScheduler process that runs the nightly pipeline, the evening slot dispatcher, URL polling, reports,
   backups, and view snapshots.
 - `bot`: Telegram long-polling process for approvals, arming, submission marking and reconciliation.
+- `chat` (finder-v3): read-only Twitch chat recorder (`cf chat`, chat/). `cr-login` (compose profile `login`):
+  one-time Content Rewards login in the browser profile via noVNC on 127.0.0.1:6080 (`make cr-login`).
+
+finder-v3 loop (2026-11-27): discover/ (nightly directory read, rule extraction, verdicts in code, campaign JSON,
+rule gaps) -> crweb/ (contentrewards.com only: join, full brief, auto-submit, rejection reasons; paced, halts on
+CAPTCHA/login) -> chat/ (records chat, links an ended stream to its VOD, registers it) -> rank/crowd/ (viewer
+clips + chat spikes + Gemini skim -> Gemini watches -> blend) -> render/QA (+ campaign rule check) -> Telegram
+approval -> armed evening slot -> publish (+ campaign rule check) -> auto-submit.
 
 Both share `./data` (SQLite DB, media) and `./config` (YAML). They communicate only through the database (no IPC).
 
@@ -302,6 +310,11 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
 | weekly_learning | Sat 08:15 |
 | monthly_report | first Sun 08:00 |
 | heartbeat | every 60 s |
+| campaign_discovery (finder-v3) | `discovery.run_at` (22:30) + up to `jitter_minutes`; off unless `discovery.enabled` |
+| cr_submit | every 60 s; off unless `crweb.enabled` and selectors verified |
+| cr_rejections | Sat 07:30 |
+| chat_watch | every 5 min: alert (hourly) when chat recording is on and its heartbeat is stale |
+| weekly_gaps | Sun 09:00: rule-gap digest to Telegram + docs/reports/ |
 
 ### 4.9b pipeline (nightly orchestration, `pipeline.run_once`)
 `costs.guard()` → `scan_inbox` → sweeps (expire clips of drained/ended campaigns; recover clips a crashed re-render
@@ -313,6 +326,27 @@ alerted. `SpendCapReached` anywhere pauses the run (one pause event, delivered b
 first account set whose platforms the campaign allows (one clip per candidate), into
 `media/clips/<slug>/<account set>/r<stamp>/`. A render failure is retried once (next night), then the candidate
 expires. A run that produces no clips sends an alert saying why.
+
+### 4.9c finder-v3 modules
+- `discover/directory.py`: public pages over httpx (robots.txt, paced, contentrewards.com only), parsed from the
+  Next.js flight payload: cards (`availableBudgetRaw`, `payoutSortRaw`, `budgetSpentRaw`/`budgetTotalRaw`,
+  `creatorCountRaw`, `requiresApplication`, `type`) and campaign pages (`payouts` per platform, `status`,
+  `configuration.content.contentTypes`, `briefCounts` of requirements/files hidden until joining).
+- `discover/rules.py` (Sonnet structured output, prompt `rules_extract`) -> `discover/verdict.py` (pure, code
+  decides) using `discover/capabilities.py`; `campaign_gen.py` writes `data/campaigns/<slug>.json` and registers
+  through `compliance.assert_rules_all_supported` (ACTIVE) or PAUSED; `gaps.py` -> `rule_gaps`.
+- `crweb/browser.py` (Playwright persistent context in `data/browser/cr-profile`, stop rules), `pace.py`
+  (`cr_actions`), `join.py`, `submit.py`, `status.py`, `ops.py` (`cf cr login|inspect|resume`). Selectors in
+  `config/crweb_selectors.yaml` (generic UI, `verified: false` until checked with `cf cr inspect`).
+- `chat/irc.py` (TLS, anonymous `justinfan`, CAP tags/commands, PING/PONG, RECONNECT, join limiter; can only send
+  PASS/NICK/CAP/JOIN/PART/PONG), `chat/recorder.py` (Get Streams poll, `chat_streams`, gzip JSONL, gaps), 
+  `chat/link.py` (archive VOD with the stream's `stream_id` -> `registry.add_source`).
+- `rank/crowd/`: `clips.py` (Get Clips), `spikes.py`, `crowd.py`, `gemini_client.py` (Interactions API),
+  `media.py` (window cuts, skim chunks), `watch.py` (prompt `watch_moment`), `window.py` (cut rules), `skim.py`
+  (prompt `skim_moments`), `inputs.py`, `finder.py` (entry `find_moments`; `pipeline._rank_crowd`).
+- Tables (migration 0006): `discovered_campaigns`, `rule_gaps`, `cr_actions`, `chat_streams`; campaigns gain
+  `auto_register_vods`, `min_clip_s`, `max_clip_s`, `rules_json`, `source_page_url` and the `paused` status;
+  candidates gain `crowd_score`, `watched_score`, `crowd_json`, `gemini_json`.
 
 ### 4.10 costs
 `costs.record(service, model, units, unit_kind)` using prices in config; `costs.guard()` raises `SpendCapReached`
@@ -333,6 +367,10 @@ when month-to-date ≥ `monthly_api_cap_usd`; pipeline catches it, pauses (`even
 | Telegram Bot API | Review UI | https://core.telegram.org/bots/api |
 | YouTube Data API v3 | View counts | https://developers.google.com/youtube/v3/docs/videos/list |
 | MediaPipe Face Detector | Reframing | https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/python |
+| Google Gemini (finder-v3) | Watching candidate windows, VOD skim | https://aistudio.google.com/docs/video-understanding (Interactions API; models, pricing, media-resolution, structured-output, tokens) |
+| Twitch IRC (finder-v3) | Read-only chat recording | https://dev.twitch.tv/docs/chat/irc |
+| Twitch Helix Get Clips / Get Streams / Get Videos | Viewer clips, go-live, VOD link | https://dev.twitch.tv/docs/api/reference/clips |
+| Content Rewards (finder-v3) | Directory, join, brief, submit | https://contentrewards.com/terms (Creator Terms) |
 
 ## 7. Deployment
 

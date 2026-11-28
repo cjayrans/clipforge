@@ -12,7 +12,10 @@ note in your summary, because four parallel branches depend on it.
 - Never add code that likes, follows, comments, DMs, or otherwise automates engagement. Never set `first_comment`.
 - Never publish without a stored human approval. Never auto-approve, including in tests against live APIs.
 - Every caption starts with `#ad`; every render has the "Ad" label for the first 3 seconds.
-- Only download sources whose URL is registered on the campaign. No scraping of Content Rewards, Vyro, or platforms.
+- Only download sources whose URL is registered on the campaign. Read Content Rewards only through the public
+  discover directory and campaign pages (`discover/`) and our own campaign and submission pages through the paced
+  browser (`crweb/`, contentrewards.com only, 1 join a night, 3 a week, stop on CAPTCHA/login/unexpected page).
+  Never automate whop.com (its terms ban automated access), Vyro, or platforms.
 - No live (public) publishing from tests or dev runs. `PUBLISH_MODE` defaults to `dry_run`.
 - Never read, print, or log `.env` or any secret. Config comes from environment variables via `clipforge.config`.
 
@@ -25,7 +28,13 @@ note in your summary, because four parallel branches depend on it.
   `allow_stream_download` is true on the campaign (set from the rules, never assumed), (3) files Carson drops in `inbox/`.
   Never download from YouTube, Kick or any other platform, even if registered: refuse and alert. Footage is licensed to Carson
   only for that campaign; never reuse it elsewhere.
-- Accounts start as TikTok + Instagram (`config/clipforge.yaml`, profile `gaming-1`). YouTube and X are config switches.
+- Accounts: TikTok + Instagram + YouTube (`config/clipforge.yaml`, profile `gaming-1`; YouTube needs the channel in
+  Upload-Post). X is a config switch.
+- finder-v3 loop: nightly discovery checks every visible rule of matching campaigns; a campaign is joined (or
+  gets a Telegram Join button) only when every rule is supported, decided in code. The chat recorder (`cf chat`)
+  records streamers' chat read-only; an ended stream's VOD is registered by itself for campaigns with
+  `auto_register_vods`. Moments come from viewer clips + chat spikes + a Gemini skim, judged by Gemini watching
+  the video; the transcript only feeds captions, hooks and evidence. Approval in Telegram stays mandatory.
 - Game footage: campaign `layout` (default `auto`: facecam stacked over a gameplay crop when a facecam is found, else a
   9:16 gameplay crop, else the blurred-background fit; PRD F16). Silent footage is unsupported; flag it (PRD F17),
   don't produce weak clips.
@@ -40,7 +49,10 @@ note in your summary, because four parallel branches depend on it.
 - ffmpeg + libass (Debian package) for cutting, cropping, captions, encoding (`libx264 -preset veryfast`).
 - MediaPipe Tasks FaceDetector for reframing. PySceneDetect for shot boundaries.
 - Groq `whisper-large-v3-turbo` for transcription; `faster-whisper` (CPU, int8) fallback.
-- Anthropic API: `claude-haiku-5-5` (ranking), `claude-sonnet-5-5` (hooks, captions). Structured output: forced
+- Google Gemini (google-genai, Interactions API, `GEMINI_API_KEY` from a paid project): `gemini-3.8-flash` watches
+  candidate windows, `gemini-3.5-flash-lite` skims the VOD (`rank/crowd/`). Caps $2 per VOD, $4 per night.
+- Playwright Chromium (in the image) for contentrewards.com only; anonymous read-only Twitch IRC for chat.
+- Anthropic API: `claude-haiku-5-5` (ranking), `claude-sonnet-5-5` (hooks, captions, campaign rule extraction). Structured output: forced
   strict tool on Haiku; `output_config.format` JSON schema on Sonnet (Sonnet 5.5 rejects forced tool choice). No
   `temperature` (both models reject it).
 - Upload-Post REST API for publishing (`httpx`). Telegram via `python-telegram-bot` v21+.
@@ -57,12 +69,15 @@ src/clipforge/
   costs.py        # cost ledger + monthly cap guard
   ingest/         # campaign registry, source download     (worktree A)
   transcribe/     # Groq client, chunker, local fallback    (worktree A)
-  rank/           # windowing, Haiku scoring, Sonnet copy   (worktree B)
+  rank/           # windowing, Haiku scoring, Sonnet copy; rank/crowd/: finder-v3 crowd + Gemini finder
   render/         # cut, reframe, captions, overlays        (worktree C)
   qa/             # ffprobe checks                          (worktree C)
   review/         # Telegram bot                            (worktree D)
   publish/        # Upload-Post client, slot dispatcher     (worktree D)
-  track/          # submissions, reconcile, YouTube views   (worktree D)
+  track/          # submissions, reconcile, YouTube views, rule-gap report
+  discover/       # finder-v3: directory, rule extraction + code verdicts, campaign JSON, rule gaps
+  crweb/          # finder-v3: paced Content Rewards browser (join, brief, submit, rejections)
+  chat/           # finder-v3: read-only Twitch chat recorder, VOD linking
   scheduler/      # APScheduler jobs                        (worktree D)
   pipeline.py     # orchestration — Phase 2
   cli.py          # `cf` commands

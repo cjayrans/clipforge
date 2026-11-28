@@ -83,3 +83,6 @@ import-reconcile: ## Import an edited CSV: make import-reconcile FILE=data/recon
 	@test -n "$(FILE)" || { echo "usage: make import-reconcile FILE=data/<file>.csv"; exit 2; }
 	@case "$(FILE)" in data/*) ;; *) echo "FILE must be inside data/ (the container only sees ./data)"; exit 2;; esac
 	$(call cf,import-reconcile $(FILE))
+
+cr-login: ## finder-v3: log in to Content Rewards once in the browser profile (http://localhost:6080, localhost only)
+	docker compose --profile login run --rm --service-ports cr-login

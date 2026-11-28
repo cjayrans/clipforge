@@ -4,7 +4,10 @@ These rules keep the accounts and the Content Rewards account in good standing. 
 `src/clipforge/compliance.py` (or the module named) and proven by a test in `tests/compliance/`. A change that
 weakens any of them needs Carson's explicit approval in the PR description.
 
-Sources: Content Rewards Creator Terms (https://contentrewards.com/terms), Content Rewards FTC page
+Sources: Content Rewards Creator Terms (https://contentrewards.com/terms, last updated 17 Nov 2026; §7.12 submit
+within 30 minutes, §13.3 one account, §12.2/§13.2 no artificial engagement; no clause on automated access),
+Whop Terms of Service (https://whop.com/tos/, last updated 9 Oct 2026; §5 bans "accessing or monitoring any
+material or information from the Service using any automated means"), Content Rewards FTC page
 (https://contentrewards.com/ftc-compliance), FTC Endorsement Guides FAQ
 (https://www.ftc.gov/business-guidance/resources/ftcs-endorsement-guides-what-people-are-asking), platform
 originality and multi-account rules summarised in the operator runbook.
@@ -23,6 +26,11 @@ originality and multi-account rules summarised in the operator runbook.
 | 10 | Clips are 10–90 s and contain no added music track. The only extra input allowed is one campaign overlay: a plain local `.png` still, opened with `-an -sn -dn`; filtergraph input pads may only be `[0:v]`/`[1:v]`; audio is mapped only from the source. | `qa.checks`, `render.encode` (only source audio is mapped) | `test_duration_bounds`, `test_only_source_audio_mapped`, `test_campaign_overlay_input_adds_no_audio`, `test_overlay_input_pads_and_flags`, `test_layout_filtergraphs_map_only_source_audio` |
 | 11 | Publish slots fall inside the operator's configured window. | `publish.slots`, `config` validation | `test_slots_inside_operator_window` |
 | 12 | API spend stops at the monthly cap. | `costs.guard` | `test_spend_cap_pauses_pipeline` |
+| 13 | Every clip is checked against its campaign's rules before it is sent for approval and again before it is published: length limits from the brief, required caption text, `#ad` first, platforms, the overlay over the whole clip, the recency window, no unsupported rule. Nothing is downloaded, ranked, rendered or published for a PAUSED campaign (it behaves like drained). | `compliance.campaign_rule_problems` / `assert_campaign_rules`, `qa.checks.campaign_rules_check`, `publish.dispatcher.assert_campaign_rules_for`, `pipeline._work_queue` | `tests/compliance/test_inv13_campaign_rules.py`, `test_a_paused_campaign_is_never_worked_on` |
+| 14 | Browser automation (join, read a brief, submit, read rejection reasons) runs only on contentrewards.com (Whop's terms §5 ban automated access; Whop-hosted campaigns get Telegram Join/Submit messages). It never types or stores a password and never fills a password field. A CAPTCHA, a login prompt or password field, a page off contentrewards.com or a missing element stops it with a screenshot, an alert and the halt flag; it is never retried (`cf cr resume` after the operator fixed it). | `compliance.assert_automation_host`, `crweb.browser.check_page` / `CRSession` / `Browser` | `tests/compliance/test_inv14_automation_host.py`, `tests/crweb/test_browser.py` |
+| 15 | At most 1 join a night and 3 a week (attempts count; config may be stricter, never looser), Content Rewards actions spaced by `crweb.min_submit_spacing_s`, randomized human-pace delays, one browser session at a time. | `compliance.assert_pace`, `crweb.pace`, `crweb.browser.session_lock`, `config.CRWebConfig` bounds | `tests/compliance/test_inv15_pace.py`, `test_pace_one_join_a_night_three_a_week` |
+| 16 | Automation registers a campaign ACTIVE only when every rule read from its brief is supported and quoted verbatim from the page; the verdict is decided in code, never by the model; anything else registers it PAUSED, logs the gap and alerts. | `compliance.assert_rules_all_supported`, `discover.verdict`, `discover.campaign_gen.register` | `tests/compliance/test_inv16_rules_supported.py`, `test_campaign_json_and_registration` |
+| 17 | Gemini spend stops at `gemini.per_vod_cap_usd` ($2) per VOD and `gemini.per_night_cap_usd` ($4) per night: each call's estimated cost is checked before anything is sent. | `costs.gemini_guard`, `rank.crowd.gemini_client.GeminiClient.generate_json` | `tests/compliance/test_inv17_gemini_caps.py`, `test_gemini_guard_*`, `test_caps_are_checked_before_anything_is_sent` |
 
 **Note 4: the private-mode TikTok exception.** TikTok does not allow branded content on a private post: it "can only
 be configured with visibility as public/friends", and with "only me" the Branded Content option must be disabled
@@ -39,6 +47,8 @@ mode if it should go public.
 
 `test_real_render_overlay_whole_clip_and_ad_label_visible` (invariant 3) needs ffmpeg: it skips on the Mac and only
 counts when it runs in CI or inside the clipforge image (Debian ffmpeg 5.1, what production renders with).
+
+finder-v3 additions to existing invariants: invariant 1 covers VODs the chat recorder registers by itself (`chat.link` goes through `registry.add_source`); invariant 8 covers the chat recorder, which can only send PASS, NICK, CAP, JOIN, PART and PONG, never a chat message (`test_the_recorder_can_never_send_a_chat_message`); invariant 5 is unchanged: discovery, joining and auto-submit never approve or publish anything.
 
 Also enforced (no separate number): tests never run with `PUBLISH_MODE=live`
 (`tests/conftest.py` fails the session if it is set), and the bot ignores non-owner chats
