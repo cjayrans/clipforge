@@ -85,6 +85,7 @@ from clipforge.ingest.download import DownloadError, GDriveClient, download_sour
 from clipforge.ingest.inbox import scan_inbox
 from clipforge.ingest.models import clip_windows, facecam_from_row, set_source_status, store_facecam
 from clipforge.ingest.purge import purge_if_done
+from clipforge.ingest.twitch_helix import HelixClient
 from clipforge.publish.dispatcher import expire_campaign_clips, release_clip
 from clipforge.publish.queries import campaign_model, lineage
 from clipforge.qa.checks import FaceCheckFn, default_face_check, qa_clip
@@ -92,9 +93,14 @@ from clipforge.qa.preview import TELEGRAM_VIDEO_LIMIT_BYTES, preview_for_telegra
 from clipforge.qa.probe import ProbeError, ProbeResult, probe
 from clipforge.rank.claude_client import ClaudeClient, RankError
 from clipforge.rank.copy import RankResult, rank_source, write_copy
+from clipforge.rank.crowd import inputs as crowd_inputs
+from clipforge.rank.crowd.finder import find_moments
+from clipforge.rank.crowd.gemini_client import GeminiClient, GeminiError
+from clipforge.rank.crowd.media import Runner as CrowdRunner
 from clipforge.rank.media_signals import MediaSignals
 from clipforge.rank.media_signals import extract as extract_media_signals
 from clipforge.rank.moment_score import moment_note, overlaps_any, rank_moments
+from clipforge.rank.moments import sorted_words
 from clipforge.rank.profile import MomentProfile, ProfileError, SignalRules, load_profile
 from clipforge.rank.prompts import Fewshot, PromptError, load_fewshots
 from clipforge.rank.select import shorter_range, text_between
@@ -175,6 +181,11 @@ class PipelineDeps:
     qa_face_check: FaceCheckFn = default_face_check  # stacked clips: a face in the rendered facecam panel
     # moments-v2 keyframe check: (source path, shortlist windows) -> FramesFn; None reads JPEGs with ffmpeg
     vision_frames: Callable[[Path, Sequence[tuple[float, float]]], FramesFn | None] | None = None
+    # finder-v3 (profile finder: crowd_video): Gemini (None: built from GEMINI_API_KEY), Twitch Helix for viewer clips
+    # ("auto": from TWITCH_CLIENT_ID/SECRET, None when unset), and the ffmpeg runner for the Gemini window cuts
+    gemini: GeminiClient | None = None
+    helix: HelixClient | None | Literal["auto"] = "auto"
+    crowd_runner: CrowdRunner = watchdog.run_watched
 
 
 @dataclass
@@ -305,6 +316,12 @@ def moment_from_row(row: CandidateRow) -> MomentScore | None:
         found_by=found_by,  # type: ignore[arg-type]
         content_confidence=row.content_confidence,
         vision=row.vision_json if isinstance(row.vision_json, dict) else None,
+        crowd_score=row.crowd_score,
+        watched_score=row.watched_score,
+        crowd_evidence=str((row.crowd_json or {}).get("evidence", ""))[:600]
+        if isinstance(row.crowd_json, dict)
+        else "",
+        gemini=row.gemini_json if isinstance(row.gemini_json, dict) else None,
     )
 
 
@@ -323,6 +340,10 @@ def moment_columns(moment: MomentScore | None) -> dict[str, Any]:
         "gate_results_json": [g.model_dump(mode="json") for g in moment.gates],
         "skip_flags": list(moment.skip_flags),
         "review_flags": list(moment.review_flags),
+        "crowd_score": moment.crowd_score,
+        "watched_score": moment.watched_score,
+        "crowd_json": {"evidence": moment.crowd_evidence} if moment.crowd_evidence else None,
+        "gemini_json": moment.gemini,
     }
     for key in (*RUBRIC_COLUMNS, *V1_COLUMNS):
         cols[f"score_{key}"] = moment.scores.get(key)
@@ -515,6 +536,7 @@ class Pipeline:
         self.deps = deps
         self.report = RunReport(started_at=deps.clock())
         self._claude: ClaudeClient | None = None
+        self._gemini: GeminiClient | None = None
         self._capped_sources: set[int] = set()
 
     # -- control ---------------------------------------------------------------------------------
@@ -815,6 +837,8 @@ class Pipeline:
                 self._claude = _build_claude(self.settings, self.factory, self.deps)
             if profile is None:
                 result = rank_source(transcript, campaign, account.platforms, client=self._claude, fewshots=fewshots)
+            elif profile.finder == "crowd_video":
+                result = self._rank_crowd(transcript, campaign, profile, local_path, used, source_id)
             else:
                 result = self._rank_moments(
                     transcript, campaign, account.platforms, profile, fewshots, local_path, used, source_id
@@ -858,6 +882,51 @@ class Pipeline:
                 alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id} produced no candidates")
         self.report.ranked += 1
         self.report.candidates_created += len(result.candidates)
+
+    def _rank_crowd(
+        self,
+        transcript: Transcript,
+        campaign: Campaign,
+        profile: MomentProfile,
+        local_path: Path | None,
+        used: Sequence[tuple[float, float]],
+        source_id: int,
+    ) -> RankResult:
+        """finder-v3: viewer clips + chat spikes (+ Gemini skim) say where to look, Gemini watches each candidate. The
+        transcript is passed only as evidence (review flags for sensitive words); it never finds or gates a moment."""
+        if local_path is None or not local_path.is_file():
+            raise _StageFailed("rank: the source file is missing (the crowd finder watches the video)")
+        try:
+            if self._gemini is None:
+                self._gemini = self.deps.gemini or GeminiClient.from_settings(self.settings, self.factory)
+        except GeminiError as exc:
+            with session_scope(self.factory) as s:
+                alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id}: {exc}"[:1000])
+            raise _StageFailed(f"rank: {exc}") from exc
+        helix = HelixClient.from_settings(self.settings) if self.deps.helix == "auto" else self.deps.helix
+        with session_scope(self.factory) as s:
+            src = s.get(SourceRow, source_id)
+            assert src is not None
+            inputs = crowd_inputs.gather(
+                s, source_id=source_id, url=src.url, helix=helix, min_views=profile.crowd.clip_min_views,
+                data_dir=self.settings.data_dir,
+            )  # fmt: skip
+            duration = src.duration_s or transcript.duration_s
+        with costs.stage("watch"):
+            result, run = find_moments(
+                client=self._gemini, source_id=source_id, src=local_path, duration_s=duration, campaign=campaign,
+                profile=profile, clips=inputs.clips, chat=inputs.chat, chat_gaps=inputs.gaps,
+                bots=self.settings.app.chat.bot_logins, words=sorted_words(transcript), exclude=used,
+                scratch=self.settings.data_dir / "tmp", runner=self.deps.crowd_runner,
+            )  # fmt: skip
+        if inputs.notes:
+            result.detail_extra += "; " + "; ".join(inputs.notes)
+        if run.stopped:
+            with session_scope(self.factory) as s:
+                alerts.raise_alert(
+                    s, alerts.RANK_EMPTY, source_id, f"source {source_id}: Gemini stopped early: {run.stopped}"[:1000]
+                )
+        return result
 
     def _rank_moments(
         self,

@@ -1,11 +1,11 @@
-# Moment profile for streamer-VOD GTA 6 campaigns (Boeshi, Dylan Page, AsianJeff). Loaded by clipforge.rank.profile.
+# Moment profile for streamer-VOD GTA 6 campaigns (any streamer). Loaded by clipforge.rank.profile.
 # Sources: docs/research/clipping-gta6-moment-types.md (launch-week evidence, 24 Nov 2026) and the moments-v2 brief
 # (26 Nov 2026): platforms rank short video on watch time, completion, rewatches and sends; viral clips evoke
 # high-arousal emotion; most drop-off is in the first 3 seconds. Weights and thresholds are starting guesses, not
 # fitted: re-fit after the first 20-30 posted clips (`cf report moments`) and bump weights_version whenever the
 # rubric, weights, gates or catalogue change.
 name: gta6-streamer
-weights_version: gta6-streamer-v2
+weights_version: gta6-streamer-v3
 description: Streamer playing GTA 6. Views follow a moment a stranger gets in 3 seconds and wants to send to a friend.
 
 ranker_notes: >-
@@ -241,3 +241,36 @@ review_flags:
   - id: graphic
     label: Graphic content
     description: Graphic violence or gore beyond ordinary GTA action.
+
+# --- finder-v3: crowd-first, video-first ----------------------------------------------------------------------------
+# Viewer clips and chat spikes say where to look, a low-res Gemini skim adds quiet visual moments, and Gemini watches
+# each candidate (video + audio). The transcript only feeds captions, hooks and evidence. Starting guesses: re-fit
+# `blend` from `cf report moments` and bump weights_version when it changes.
+finder: crowd_video
+blend:
+  crowd: 0.4
+  watched: 0.6
+crowd:
+  clip_min_views: 1
+  chat_bin_s: 5
+  chat_baseline_s: 600
+  chat_min_z: 2.5
+  chat_full_z: 8
+  min_unique_chatters: 5
+  per_user_per_bin: 2
+  copypasta_window_s: 30
+  flood_weight: 1.0
+  lag_min_s: 5
+  lag_max_s: 25
+  merge_gap_s: 8
+  max_span_s: 90
+  max_candidates: 40
+  # Generic Twitch / 7TV / BTTV emotes and chat words (not any one channel's emotes).
+  laugh_tokens: [KEKW, LUL, LULW, OMEGALUL, ICANT, KEKL, pepeLaugh, LMAO, lol, lmao, lmfao, haha, hahaha, xd, "😂", "🤣", "💀"]
+  hype_tokens: [Pog, PogChamp, POGGERS, PogU, WAYTOODANK, monkaS, monkaW, Clap, EZ, W, "WWW", "omg", "wtf", "yooo", "😱", "🔥"]
+watch:
+  context_s: 30
+  post_payoff_s: 1.5
+  stranger_penalty: 0.8
+  skim_max_proposals: 6
+  skim_max_candidates: 20

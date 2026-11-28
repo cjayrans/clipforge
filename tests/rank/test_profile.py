@@ -21,9 +21,9 @@ def _gta_raw() -> dict:
     return yaml.safe_load((profiles_dir() / "gta6-streamer.yaml").read_text())
 
 
-def test_gta_profile_v2_catalogue_rubric_and_weights() -> None:
+def test_gta_profile_catalogue_rubric_and_weights() -> None:
     p = load_profile("gta6-streamer")
-    assert p.weights_version == "gta6-streamer-v2"
+    assert p.weights_version == "gta6-streamer-v3"
     assert p.rubric_ids == ["hook", "arc", "arousal", "sendability", "clarity", "density"]
     assert p.weights == {"hook": 0.2, "arc": 0.2, "arousal": 0.2, "sendability": 0.2, "clarity": 0.1, "density": 0.1}
     assert p.archetype_ids == [

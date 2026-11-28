@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+import pytest
 import respx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -22,8 +23,15 @@ from tests.rank.anthropic_mock import FakeAnthropic, json_text
 from tests.rank.moment_fakes import moment_tools
 from tests.support.pipeline_fakes import GROQ_URL, SOURCE_URL, copy_payload
 from tests.support.pipeline_fixtures import NIGHT, add_campaign
+from tests.support.profiles import transcript_finder
 
 SECOND_URL = "https://cdn.example.com/gta6/ep2.mp4"
+
+
+@pytest.fixture(autouse=True)
+def _moments_v2_transcript_ranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the moments-v2 transcript ranker (finder: transcript)."""
+    transcript_finder(monkeypatch)
 
 
 def two_sources_http() -> respx.MockRouter:

@@ -434,7 +434,7 @@ class CampaignIn(BaseModel):
 def slugify(text: str) -> str:
     """Phase 0 addition: lowercase ASCII words joined by '-'.
 
-    'AsianJeff Clipping (Reach)' -> 'asianjeff-clipping-reach'.
+    'Streamer Clipping (Agency)' -> 'streamer-clipping-agency'.
     """
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug or "campaign"

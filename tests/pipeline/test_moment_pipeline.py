@@ -26,6 +26,13 @@ from tests.rank.anthropic_mock import FakeAnthropic
 from tests.rank.moment_fakes import REACTION_SCRIPT, echo_moments, loudness, motion, transcript
 from tests.support.pipeline_fakes import GROQ_URL, SOURCE_URL
 from tests.support.pipeline_fixtures import add_campaign
+from tests.support.profiles import transcript_finder
+
+
+@pytest.fixture(autouse=True)
+def _moments_v2_transcript_ranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the moments-v2 transcript ranker (finder: transcript)."""
+    transcript_finder(monkeypatch)
 
 
 def groq_json() -> dict[str, Any]:
@@ -96,7 +103,7 @@ def test_moment_campaign_stores_calibration_fields(
         assert [r.archetype for r in rows] == ["blunder", "blunder"]
         for r in rows:
             assert r.moment_profile == "gta6-streamer"
-            assert r.weights_version == "gta6-streamer-v2"
+            assert r.weights_version == "gta6-streamer-v3"
             assert (r.score_hook, r.score_arc, r.score_arousal) == (8, 7, 8)
             assert (r.score_sendability, r.score_clarity, r.score_density) == (7, 7, 6)
             assert r.scores_json == {"hook": 8, "arc": 7, "arousal": 8, "sendability": 7, "clarity": 7, "density": 6}
@@ -118,7 +125,7 @@ def test_moment_campaign_stores_calibration_fields(
         src = s.scalars(select(SourceRow)).one()
         assert src.status is SourceStatus.RANKED
         ranked = s.scalars(select(EventRow).where(EventRow.entity == "source", EventRow.to_state == "ranked")).one()
-        assert "moments (gta6-streamer-v2)" in (ranked.detail or "")
+        assert "moments (gta6-streamer-v3)" in (ranked.detail or "")
         clip = s.scalars(select(ClipRow).order_by(ClipRow.id)).first()
         assert clip is not None
         assert clip.state is ClipState.PENDING_REVIEW
@@ -244,7 +251,7 @@ def test_rerank_adds_new_candidates_without_touching_approved_clips(
         cands = s.scalars(select(CandidateRow).order_by(CandidateRow.id)).all()
         assert len(cands) == 2 + report.candidates_created  # the old candidates stay as history
         for new in cands[2:]:
-            assert new.weights_version == "gta6-streamer-v2"
+            assert new.weights_version == "gta6-streamer-v3"
             assert not (new.start_s < used_window[1] and used_window[0] < new.end_s)
         after = {r.id: (r.state, r.path) for r in s.scalars(select(ClipRow)) if r.id in before}
         assert after == {**before, approved_id: (ClipState.APPROVED, before[approved_id][1])}  # no clip changed

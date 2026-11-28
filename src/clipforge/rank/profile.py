@@ -169,6 +169,57 @@ class GateRules(_Strict):
     min_score: float = Field(ge=0, le=100, description="Weighted score (0-100) a candidate needs to be kept.")
 
 
+class BlendRules(_Strict):
+    """finder-v3: final score = crowd x crowd score + watched x watched score (both 0-100). Re-fit from the
+    calibration report (`cf report moments`); bump `weights_version` when it changes."""
+
+    crowd: float = Field(default=0.4, ge=0, le=1)
+    watched: float = Field(default=0.6, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _sums_to_one(self) -> BlendRules:
+        if abs(self.crowd + self.watched - 1.0) > 1e-6:
+            raise ValueError("blend.crowd + blend.watched must be 1.0")
+        return self
+
+
+class CrowdRules(_Strict):
+    """finder-v3: where the audience reacted. Viewer clips (Twitch Get Clips) and chat spikes from our recording."""
+
+    clip_min_views: int = Field(default=1, ge=0, description="Viewer clips with fewer views are ignored.")
+    chat_bin_s: float = Field(default=5.0, gt=0, le=30)
+    chat_baseline_s: float = Field(default=600.0, ge=60, le=3600, description="Rolling baseline of the stream.")
+    chat_min_z: float = Field(default=2.5, gt=0, description="Robust z-score of chat intensity that is a spike.")
+    chat_full_z: float = Field(default=8.0, gt=0, description="A spike this strong scores 100 on chat alone.")
+    min_unique_chatters: int = Field(default=5, ge=1, description="Distinct chatters a spike bin needs.")
+    per_user_per_bin: int = Field(default=2, ge=1, description="Messages one chatter counts for in a bin.")
+    copypasta_window_s: float = Field(default=30.0, ge=0, description="Same text from one chatter counts once.")
+    flood_weight: float = Field(default=1.0, ge=0, description="Extra intensity for laugh/hype/?/clip messages.")
+    lag_min_s: float = Field(default=5.0, ge=0, le=30, description="Chat reacts at least this long after.")
+    lag_max_s: float = Field(default=25.0, ge=0, le=60, description="... and at most this long after.")
+    merge_gap_s: float = Field(default=8.0, ge=0, le=60, description="Crowd evidence this close is one moment.")
+    max_span_s: float = Field(default=90.0, ge=20, le=180, description="A merged crowd moment never grows past.")
+    max_candidates: int = Field(default=40, gt=0, le=150, description="Crowd candidates watched per VOD.")
+    laugh_tokens: list[str] = Field(default_factory=list, description="Emotes/words that mean laughter.")
+    hype_tokens: list[str] = Field(default_factory=list, description="Emotes/words that mean hype or shock.")
+
+    @model_validator(mode="after")
+    def _lag_order(self) -> CrowdRules:
+        if self.lag_min_s > self.lag_max_s:
+            raise ValueError("crowd.lag_min_s must be <= crowd.lag_max_s")
+        return self
+
+
+class WatchRules(_Strict):
+    """finder-v3: Gemini watches each candidate (video + audio) with `context_s` either side and decides the cut."""
+
+    context_s: float = Field(default=30.0, ge=5, le=60)
+    post_payoff_s: float = Field(default=1.5, ge=0, le=5, description="The clip ends this long after the payoff.")
+    stranger_penalty: float = Field(default=0.8, gt=0, le=1, description="Multiplier when a stranger would not get it.")
+    skim_max_proposals: int = Field(default=6, ge=0, le=20, description="Skim proposals per chunk.")
+    skim_max_candidates: int = Field(default=20, ge=0, le=100, description="Skim proposals watched per VOD.")
+
+
 class MomentProfile(_Strict):
     name: str
     weights_version: str = Field(min_length=1, max_length=64)
@@ -186,6 +237,12 @@ class MomentProfile(_Strict):
     gates: GateRules
     skip_rules: list[SkipRule] = Field(default_factory=list)
     review_flags: list[Rule] = Field(default_factory=list)
+    # finder-v3: "transcript" keeps the moments-v2 ranker (content pass + signals over the transcript);
+    # "crowd_video" finds moments from viewer clips and chat spikes, plus a Gemini skim, and Gemini watches each one.
+    finder: Literal["transcript", "crowd_video"] = "transcript"
+    blend: BlendRules = Field(default_factory=BlendRules)
+    crowd: CrowdRules = Field(default_factory=CrowdRules)
+    watch: WatchRules = Field(default_factory=WatchRules)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> MomentProfile:

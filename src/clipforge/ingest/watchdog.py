@@ -41,7 +41,9 @@ DEFAULT_STEP_CEILING_S = 2 * 3600.0  # a watched step outside any stage
 CEILINGS: dict[str, float] = {
     "download": 40 * 60.0,  # 13.4 min
     "transcribe": 15 * 60.0,  # 3.8 min
-    "rank": 35 * 60.0,  # signals 5.7 min + content pass, scoring and vision 4.4 min
+    # moments-v2 rank: signals 5.7 min + content pass, scoring and vision 4.4 min. finder-v3 (crowd_video) watches up
+    # to 60 windows (about 15 s each) plus a skim of the whole VOD (about 30 s per 20-min chunk): about 25 min.
+    "rank": 60 * 60.0,
     "copy": 10 * 60.0,
     "source": 90 * 60.0,  # whole source, 27 min
 }
