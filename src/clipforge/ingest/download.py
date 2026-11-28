@@ -28,6 +28,7 @@ import logging
 import os
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -302,6 +303,9 @@ def _fetch(
             raise ComplianceError(1, f"campaign {campaign.id} does not allow stream downloads")
 
         def disk_check(meta: dict[str, Any]) -> None:
+            stamp = meta.get("timestamp")  # yt-dlp: the VOD's creation time (UNIX seconds)
+            if source.recorded_at is None and isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+                source.recorded_at = datetime.fromtimestamp(float(stamp), UTC)
             disk.check_free(out_dir, disk.estimate_bytes(meta), settings.app.min_free_gb)
 
         got = twitch.download(

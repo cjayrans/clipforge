@@ -233,6 +233,11 @@ def parse_detail(html: str, listing: Listing) -> Detail:
     )
 
 
+def _same_site(request: httpx.Request) -> None:
+    if hosted_on(str(request.url)) != "contentrewards":
+        raise DirectoryError(f"refused a request to {request.url.host} (discovery reads contentrewards.com only)")
+
+
 def _retryable(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 429 or exc.response.status_code >= 500
@@ -252,6 +257,8 @@ class DirectoryClient:
         backoff_s: float = 2.0,
     ) -> None:
         self.http = http or httpx.Client(timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT}, follow_redirects=True)
+        # Every hop, redirects included, must stay on contentrewards.com (Whop's terms ban automated access).
+        self.http.event_hooks.setdefault("request", []).append(_same_site)
         self.delay_s = delay_s
         self.sleep = sleep
         self.rng = rng or random.Random()

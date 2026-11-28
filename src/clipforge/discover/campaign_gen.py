@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from clipforge import compliance
@@ -110,12 +111,23 @@ def write_campaign_json(campaign: CampaignIn, data_dir: Path) -> Path:
     return out
 
 
+def distinct_name(session: Session, campaign: CampaignIn) -> CampaignIn:
+    """A discovered campaign whose title slugs like an existing, different campaign gets the campaign id appended,
+    so `upsert_campaign` (which matches by slug) never re-points another campaign's links, footage or rules."""
+    row = session.scalar(select(CampaignRow).where(CampaignRow.slug == campaign.slug))
+    if row is None or row.url == str(campaign.url) or row.source_page_url == str(campaign.url):
+        return campaign
+    tail = str(campaign.url).rstrip("/").rsplit("/", 1)[-1][:8]
+    return campaign.model_copy(update={"name": f"{campaign.name} ({tail})"[:200]})
+
+
 def register(
     session: Session, settings: Settings, campaign: CampaignIn, *, page_text: str
 ) -> tuple[CampaignRow, CampaignStatus, str]:
     """Register (or update) the campaign: ACTIVE when invariant 16 holds, PAUSED otherwise. Returns
     (row, status, why). An existing campaign's status is changed only to PAUSED, never back to ACTIVE here."""
     why = ""
+    campaign = distinct_name(session, campaign)
     try:
         compliance.assert_rules_all_supported(campaign.rules, page_text)
         registry.validate_campaign_setup(campaign, settings)

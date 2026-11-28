@@ -19,7 +19,7 @@ from clipforge.crweb import pace
 from clipforge.crweb.browser import Browser, StopAutomation, halted, resume, session_lock
 from clipforge.crweb.submit import auto_submits, submit_due
 from clipforge.db import CRActionRow, EventRow, SubmissionRow, make_session_factory, session_scope, transition
-from clipforge.schemas import PostState, SubmissionState
+from clipforge.schemas import PostState, PublishMode, SubmissionState
 from tests.crweb.fakes import SEL, FakeContext, FakePage, Screen
 from tests.support.factories import Factory
 
@@ -34,7 +34,10 @@ def db(engine: Engine) -> sessionmaker[Session]:
 
 @pytest.fixture
 def on(settings: Settings) -> Settings:
-    app = settings.app.model_copy(update={"crweb": settings.app.crweb.model_copy(update={"enabled": True})})
+    """Automation on, and live publish mode in the config object (auto-submit runs only for live posts). The browser
+    is a fake and nothing is published: the PUBLISH_MODE environment guard is untouched."""
+    crweb = settings.app.crweb.model_copy(update={"enabled": True})
+    app = settings.app.model_copy(update={"crweb": crweb, "publish_mode": PublishMode.LIVE})
     s = Settings(app, settings.secrets, settings.env)
     (s.data_dir / app.crweb.profile_dir).mkdir(parents=True, exist_ok=True)
     return s
@@ -210,3 +213,42 @@ def test_too_close_to_the_deadline_is_left_to_the_operator(on: Settings, db: ses
     page = FakePage(dict(SUBMIT_SCREENS))
     assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=27)) == 0
     assert page.actions == []
+
+
+@pytest.mark.parametrize("mode", [PublishMode.DRY_RUN, PublishMode.PRIVATE])
+def test_private_and_dry_run_posts_are_never_submitted(
+    on: Settings, db: sessionmaker[Session], mode: PublishMode
+) -> None:
+    """Review B1: a private test post is SELF_ONLY and unbranded; submitting it would burn the clip."""
+    test = Settings(on.app.model_copy(update={"publish_mode": mode}), on.secrets, on.env)
+    with session_scope(db) as s:
+        _live_post(Factory(s))
+    page = FakePage(dict(SUBMIT_SCREENS))
+    assert submit_due(test, db, browser=browser(test, db, page), now=NOW + timedelta(minutes=2)) == 0
+    assert page.actions == []
+    assert not auto_submits(test, CAMP)
+
+
+def test_any_browser_error_halts_like_a_stop(on: Settings, db: sessionmaker[Session]) -> None:
+    """Review B2: a timeout on click is an unexpected page: screenshot, halt flag, alert, no retry."""
+
+    class Timeout(Exception):
+        pass
+
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Join Campaign": ""})})
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise Timeout("Timeout 30000ms exceeded")
+
+    def join() -> None:
+        with browser(on, db, page).open() as cr:
+            cr.goto(CAMP)
+            loc = page.locator("text=Join Campaign")
+            loc.click = boom  # type: ignore[method-assign]
+            page.locator = lambda _s: loc  # type: ignore[method-assign]
+            cr.click("text=Join Campaign", "Join Campaign button")
+
+    with pytest.raises(StopAutomation, match="Timeout"):
+        join()
+    assert alert_kinds(db) == ["cr_automation_halted"]
+    assert "halted" in (browser(on, db, page).usable() or "")

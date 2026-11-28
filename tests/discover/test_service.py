@@ -293,3 +293,51 @@ def test_first_real_run_regressions(settings: Settings, db: sessionmaker[Session
     assert all("Visible once you join" not in r.text for r in by["a"].rules)
     assert by["s"].decision == "filtered"
     assert len(fake.requests) == 1
+
+
+def test_a_failed_join_is_recorded_and_never_retried(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    """Review B2: an exception from the joiner marks the campaign join_failed; the next night it is not joined again."""
+    app = settings.app.model_copy(update={"crweb": settings.app.crweb.model_copy(update={"enabled": True})})
+    on = Settings(app, settings.secrets, settings.env)
+    calls: list[str] = []
+
+    def joiner(detail: Any, rules: Any, ext: Any) -> str:
+        calls.append(detail.listing.url)
+        raise RuntimeError("Timeout 30000ms exceeded")
+
+    fake = FakeAnthropic(default=answer_by_page)
+    report = run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), joiner=joiner, now=NOW)  # type: ignore[arg-type]
+    assert next(c for c in report.items if c.listing.campaign_id == "a").decision == "join_failed"
+    run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), joiner=joiner, now=NOW)  # type: ignore[arg-type]
+    assert calls == [url("a")]
+
+
+def test_a_discovered_campaign_never_overwrites_another_with_the_same_title(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    """Review B5: same title, different campaign: it gets its own slug; the existing campaign is untouched."""
+    from tests.support.factories import Factory
+
+    lst = parse_directory(directory(card("a", title="Streamer A GTA 6 Clipping")))[0]
+    d = parse_detail(detail_page("a", description=GOOD), lst)
+    rules = judge_all([ExtractedRule("twitch.tv/streamer_a", "footage_source", "twitch_vods", {"channels": ["streamer_a"]})],
+                      judge_context(settings, d))  # fmt: skip
+    camp = campaign_gen.build_campaign(d, rules, settings=settings)
+    with session_scope(db) as s:
+        old = Factory(s).campaign(
+            name=camp.name,
+            url="https://whop.com/experiences/x/campaigns/other",
+            stream_channels=["someone"],
+            allow_stream_download=True,
+        )
+        old_id = old.id
+    with session_scope(db) as s:
+        row, _, _ = campaign_gen.register(s, settings, camp, page_text=d.page_text)
+        assert row.id != old_id
+        assert row.name.endswith("(a)")
+        kept = s.get(CampaignRow, old_id)
+        assert kept is not None
+        assert kept.stream_channels == ["someone"]
+        assert kept.url == "https://whop.com/experiences/x/campaigns/other"

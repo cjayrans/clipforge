@@ -256,3 +256,19 @@ def test_campaign_without_auto_register_only_links(settings: Settings, db: sessi
     with session_scope(db) as s:
         assert s.scalars(select(SourceRow)).all() == []
         assert s.scalars(select(ChatStreamRow)).one().vod_id == "2939"
+
+
+def test_old_chat_logs_are_deleted(settings: Settings, db: sessionmaker[Session], campaign: int) -> None:
+    """Chat logs hold other people's messages: deleted chat.keep_days after the stream ended."""
+    rid = _ended_row(db, ended=T0)
+    path = settings.data_dir / "chat/x.jsonl.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    assert link.purge_old_chat(db, settings, now=T0 + timedelta(days=10)) == 0
+    assert path.is_file()
+    assert link.purge_old_chat(db, settings, now=T0 + timedelta(days=31)) == 1
+    assert not path.is_file()
+    with session_scope(db) as s:
+        row = s.get(ChatStreamRow, rid)
+        assert row is not None
+        assert row.path == ""

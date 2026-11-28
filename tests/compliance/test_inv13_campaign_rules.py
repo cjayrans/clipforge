@@ -64,3 +64,11 @@ def test_qa_runs_it_before_approval() -> None:
     check = campaign_rules_check(camp, manifest(), 30.0, GOOD, [Platform.TIKTOK])
     assert check.name == "campaign_rules"
     assert not check.passed
+
+
+def test_unknown_recording_time_blocks_a_discovered_recent_only_campaign() -> None:
+    rule = CampaignRule(text="Only recent streams", category=RuleCategory.RECENCY_WINDOW, verdict=RuleVerdict.SUPPORTED)
+    found = problems(camp={"recent_vod_days": 7, "allow_stream_download": True, "rules": [rule]})
+    assert any("recording time is unknown" in p for p in found)
+    # a hand-registered campaign (no rules read by discovery) keeps the operator's check at registration
+    assert problems(camp={"recent_vod_days": 7, "allow_stream_download": True}) == []

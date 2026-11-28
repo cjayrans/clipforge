@@ -239,6 +239,10 @@ class Browser:
                 except StopAutomation as exc:
                     self._incident(page, exc)
                     raise
+                except Exception as exc:  # a timeout, a detached element, a refused action: unexpected, stop for good
+                    stop = StopAutomation("unexpected_page", f"{type(exc).__name__}: {exc}"[:300])
+                    self._incident(page, stop)
+                    raise stop from exc
             finally:
                 with contextlib.suppress(Exception):
                     ctx.close()

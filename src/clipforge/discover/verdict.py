@@ -77,6 +77,30 @@ def _rule(r: ExtractedRule, verdict: RuleVerdict, why: str = "", params: dict[st
     )
 
 
+# A policy or style capability is SUPPORTED without parameters, so its quote must read like it (the model picks the
+# capability; this keeps "use the trending sound" mapped to copy_style from activating a campaign).
+POLICY_WORDS: dict[str, tuple[str, ...]] = {
+    "never_delete_posts": ("delete", "remove", "stay up", "stay live", "keep", "days", "live for"),
+    "no_engagement_bait": ("engagement", "bait", "bot", "fake", "buy", "view farm", "follow for follow"),
+    "one_campaign_per_post": ("one campaign", "other campaign", "another campaign", "only once", "repost", "reupload"),
+    "max_similar_clips": ("similar", "identical", "same clip", "same moment", "duplicate"),
+    "english": ("english",),
+    "vertical_hd": ("9:16", "vertical", "hd", "1080", "quality", "watermark", "black bar"),
+    "copy_style": ("tone", "style", "caption", "funny", "humor", "humour", "meme", "vibe", "hook", "voice"),
+}
+STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
+
+
+def _reads_like(capability: str, text: str) -> bool:
+    low = text.lower()
+    words = POLICY_WORDS.get(capability)
+    if words is None:
+        return True
+    if capability == "copy_style" and any(t in low for t in STYLE_TRAPS):
+        return False
+    return any(w in low for w in words)
+
+
 def judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     U, S, Q = RuleVerdict.UNSUPPORTED, RuleVerdict.SUPPORTED, RuleVerdict.UNCLEAR
     if not quote_found(r.text, ctx.page_text):
@@ -88,6 +112,8 @@ def judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
         return _rule(r, U, r.why or "no pipeline capability matches this rule")
     if cap.kind == "none":
         return _rule(r, U, f"not supported yet: {cap.meaning}")
+    if not _reads_like(cap.id, r.text):
+        return _rule(r, Q, f"the quote does not read like '{cap.meaning}'")
     p = r.params
     ours = {pl.value for pl in ctx.our_platforms}
     match cap.id:
@@ -112,10 +138,14 @@ def judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, U, "footage on a platform we never download from (YouTube, Kick, socials)")
             return _rule(r, S, params={"urls": urls})
         case "recency_days":
-            days = _num(p.get("days")) or 7
+            days = _num(p.get("days"))
+            if days is None:
+                return _rule(r, Q, "no number of days given")
             return _rule(r, S, params={"days": int(days)}) if 1 <= days <= 60 else _rule(r, Q, f"recency {days} days")
         case "clip_length":
             lo, hi = _num(p.get("min_s")), _num(p.get("max_s"))
+            if lo is None and hi is None:
+                return _rule(r, Q, "no length given")
             if lo is not None and lo > ctx.max_clip_s:
                 return _rule(r, U, f"clips must be at least {lo:g}s; ours are at most {ctx.max_clip_s:g}s")
             if hi is not None and hi < ctx.min_clip_s:

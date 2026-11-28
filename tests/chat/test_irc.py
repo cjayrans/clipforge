@@ -132,3 +132,14 @@ def test_join_waits_when_over_the_limit() -> None:
     asyncio.run(go())
     assert slept == [10.0]
     assert [x for x in fake.sent if x.startswith(b"JOIN")] == [b"JOIN #a\r\n", b"JOIN #b\r\n", b"JOIN #c\r\n"]
+
+
+def test_no_line_can_smuggle_a_second_command() -> None:
+    """Review S3: a line break or a bad login never reaches the socket."""
+    fake = FakeConn()
+    conn = fake.connection()
+    with pytest.raises(ForbiddenCommand):
+        asyncio.run(conn.send("JOIN #x\r\nPRIVMSG #x :hi"))
+    with pytest.raises(ForbiddenCommand):
+        asyncio.run(conn.join("x\r\nPRIVMSG #x :hi"))
+    assert fake.sent == []

@@ -296,7 +296,11 @@ def assert_may_publish(session: Session, clip: ClipRow, evening: Evening) -> Non
 
 
 def assert_campaign_rules_for(
-    clip: ClipRow, candidate: CandidateRow, campaign: Campaign, platforms: Sequence[Platform]
+    clip: ClipRow,
+    candidate: CandidateRow,
+    campaign: Campaign,
+    platforms: Sequence[Platform],
+    source_recorded_at: datetime | None = None,
 ) -> None:
     """Invariant 13 before publishing: the clip as it will go out (normalized captions, length, and for a campaign
     with an overlay its render manifest) against the campaign's rules. An overlay campaign whose clip has no readable
@@ -316,8 +320,9 @@ def assert_campaign_rules_for(
         except ComplianceError:
             continue  # refused per platform below with its own alert (invariant 2), as before
     assert_campaign_rules(
-        campaign, status=campaign.status, duration_s=clip.duration_s or 0.0, captions=captions, manifest=manifest
-    )
+        campaign, status=campaign.status, duration_s=clip.duration_s or 0.0, captions=captions, manifest=manifest,
+        source_recorded_at=source_recorded_at,
+    )  # fmt: skip
 
 
 def _fail_post(session: Session, post: PostRow, error: str) -> None:
@@ -511,7 +516,7 @@ def _dispatch_slot(
         return []
     platforms = _eligible_platforms(settings, campaign, account)
     try:
-        assert_campaign_rules_for(clip, lin.candidate, campaign, platforms)  # invariant 13, again before posting
+        assert_campaign_rules_for(clip, lin.candidate, campaign, platforms, lin.source.recorded_at)  # inv. 13
     except ComplianceError as exc:
         _release(session, evening, clip, str(exc))
         alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, f"clip {clip.id} not published: {exc}")

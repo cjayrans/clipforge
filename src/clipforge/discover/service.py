@@ -40,6 +40,8 @@ from clipforge.schemas import CampaignRule, Platform
 log = logging.getLogger(__name__)
 
 RECHECK_DAYS = 7
+# Never checked or joined again by discovery (the operator decides what happens next).
+DONE_DECISIONS = frozenset({"joined", "paused", "registered", "join_failed", "halted"})
 
 Joiner = Callable[[Detail, list[CampaignRule], Extraction], str]  # returns the decision
 
@@ -212,8 +214,9 @@ def run_discovery(
         with session_scope(factory) as s:
             known = _known(s, lst.url)
             prior = _prior(s, lst.url)
-        if known:
-            report.items.append(Checked(lst, "known", ["already registered"]))
+        if known or (prior is not None and prior.decision in DONE_DECISIONS):
+            why = "already registered" if known else f"already {prior.decision if prior else ''}"
+            report.items.append(Checked(lst, "known", [why]))
             continue
         if not screen.ok:
             report.items.append(Checked(lst, "filtered", screen.reasons, rate=lst.rate_per_1k))
@@ -267,7 +270,12 @@ def run_discovery(
                 )  # fmt: skip
         if decision == "would_join":
             if lst.hosted_on == "contentrewards" and app.crweb.enabled and joiner is not None:
-                item.decision = joiner(detail, rules, extraction)
+                try:
+                    item.decision = joiner(detail, rules, extraction)
+                except Exception as exc:  # noqa: BLE001 - recorded so the campaign is never joined again by itself
+                    item.decision = "join_failed"
+                    item.reasons.append(f"join failed: {type(exc).__name__}: {exc}"[:300])
+                    report.errors.append(f"{lst.url}: join failed: {type(exc).__name__}")
             else:
                 item.decision = "join_button"
         _store(factory, lst, item.decision, "; ".join(reasons)[:2000], rules=rules, detail=detail, now=now)

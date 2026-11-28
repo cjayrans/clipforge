@@ -192,6 +192,9 @@ class ChatConfig(_Strict):
     joins_per_10s: int = Field(default=20, gt=0, le=20)
     vod_wait_hours: float = Field(default=6.0, gt=0, le=48, description="Give up finding the VOD after this.")
     bot_logins: list[str] = Field(default_factory=list, description="Chat bots excluded from crowd signals.")
+    keep_days: int = Field(
+        default=30, ge=1, le=90, description="Chat logs (other people's messages) are deleted after."
+    )
 
 
 class GeminiConfig(_Strict):
@@ -200,8 +203,8 @@ class GeminiConfig(_Strict):
 
     judge_model: str = "gemini-3.8-flash"
     skim_model: str = "gemini-3.5-flash-lite"
-    per_vod_cap_usd: float = Field(default=2.0, gt=0)
-    per_night_cap_usd: float = Field(default=4.0, gt=0)
+    per_vod_cap_usd: float = Field(default=2.0, gt=0, le=2.0)  # COMPLIANCE #17: config may lower, never raise
+    per_night_cap_usd: float = Field(default=4.0, gt=0, le=4.0)
     thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
     judge_fps: float = Field(default=1.0, gt=0, le=24)
     skim_fps: float = Field(default=0.5, gt=0, le=24)

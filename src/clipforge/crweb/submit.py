@@ -22,7 +22,7 @@ from clipforge.crweb import pace
 from clipforge.crweb.browser import Browser, Selectors, StopAutomation
 from clipforge.db import CampaignRow, CRActionRow, PostRow, SubmissionRow, session_scope, transition, utcnow
 from clipforge.review import alerts
-from clipforge.schemas import PostState, SubmissionState, hosted_on
+from clipforge.schemas import PostState, PublishMode, SubmissionState, hosted_on
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 def auto_submits(settings: Settings, submission_url: str) -> bool:
     """True when this campaign's posts are submitted by the browser (so the Submit-now message can say so)."""
     cfg = settings.app.crweb
+    if settings.publish_mode is not PublishMode.LIVE:
+        return False  # dry-run and private test posts are never submitted to a brand (COMPLIANCE note 4)
     if not cfg.enabled or hosted_on(submission_url) != "contentrewards":
         return False
     try:
@@ -75,6 +77,8 @@ def submit_due(
 ) -> int:
     """Submit at most one due post. Returns 1 when one was submitted."""
     now = now or utcnow()
+    if settings.publish_mode is not PublishMode.LIVE:
+        return 0  # private posts are SELF_ONLY and unbranded: submitting one would burn the clip (invariant 7)
     if browser.usable() is not None:
         return 0
     with session_scope(factory) as s:

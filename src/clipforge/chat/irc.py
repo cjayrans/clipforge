@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import random
+import re
 import ssl
 import time
 from collections import deque
@@ -24,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 ALLOWED_COMMANDS = frozenset({"PASS", "NICK", "CAP", "JOIN", "PART", "PONG"})
+LOGIN_RE = re.compile(r"[a-z0-9_]{1,25}")
 LOGIN_REFUSED_NOTICES = ("Login authentication failed", "Improperly formatted auth")
 
 
@@ -161,6 +163,8 @@ class Connection:
     limiter: JoinLimiter = field(default_factory=JoinLimiter)
 
     async def send(self, line: str) -> None:
+        if "\r" in line or "\n" in line or "\x00" in line:
+            raise ForbiddenCommand("a line break inside a command could smuggle a second command")
         command = line.split(" ", 1)[0].upper()
         if command not in ALLOWED_COMMANDS:
             raise ForbiddenCommand(f"the chat recorder never sends {command}")
@@ -173,6 +177,8 @@ class Connection:
 
     async def join(self, channel: str, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         channel = channel.lower()
+        if not LOGIN_RE.fullmatch(channel):
+            raise ForbiddenCommand(f"not a Twitch login: {channel!r}")
         if channel in self.joined:
             return
         while (wait := self.limiter.wait_s()) > 0:

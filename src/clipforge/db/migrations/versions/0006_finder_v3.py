@@ -125,6 +125,8 @@ def upgrade() -> None:
         batch_op.drop_constraint(op.f("ck_campaigns_campaign_status"), type_="check")
         batch_op.create_check_constraint(op.f("ck_campaigns_campaign_status"), STATUS_NEW)
 
+    with op.batch_alter_table("sources", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("recorded_at", clipforge.db.models.UTCDateTime(), nullable=True))
     with op.batch_alter_table("candidates", schema=None) as batch_op:
         batch_op.add_column(sa.Column("crowd_score", sa.Float(), nullable=True))
         batch_op.add_column(sa.Column("watched_score", sa.Float(), nullable=True))
@@ -133,6 +135,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("sources", schema=None) as batch_op:
+        batch_op.drop_column("recorded_at")
     with op.batch_alter_table("candidates", schema=None) as batch_op:
         batch_op.drop_column("gemini_json")
         batch_op.drop_column("crowd_json")

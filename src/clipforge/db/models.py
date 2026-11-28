@@ -203,6 +203,8 @@ class SourceRow(Base):
     purged_at: Mapped[datetime | None] = mapped_column()
     # Facecam detection result (render.facecam.FacecamDetection as JSON, "none" included), computed once per source.
     facecam_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # finder-v3 (migration 0006): when the footage was recorded (Twitch VOD creation), for the campaign recency rule.
+    recorded_at: Mapped[datetime | None] = mapped_column()
 
 
 class VodProposalRow(Base):

@@ -29,6 +29,12 @@ def login(settings: Settings) -> None:
     Docker it needs a display: `make cr-login` starts one, reachable at http://localhost:6080 only."""
     profile = settings.data_dir / settings.app.crweb.profile_dir
     profile.mkdir(parents=True, exist_ok=True)
+    with crb.session_lock(settings.data_dir / "browser" / ".lock"):
+        _login(profile)
+    console.print(f"profile saved in {profile} (keep it private: it is a logged-in session)")
+
+
+def _login(profile: Path) -> None:
     ctx = crb.playwright_context(profile, False)
     try:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -44,7 +50,6 @@ def login(settings: Settings) -> None:
             pw = getattr(ctx, "_clipforge_pw", None)
             if pw is not None:
                 pw.stop()
-    console.print(f"profile saved in {profile} (keep it private: it is a logged-in session)")
 
 
 def inspect(settings: Settings, url: str, out: Path | None = None) -> Path:

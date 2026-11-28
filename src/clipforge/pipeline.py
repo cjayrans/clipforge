@@ -424,6 +424,7 @@ class _RenderInputs:
     title: str | None
     source_id: int = 0
     facecam: FacecamSpec | None = None  # filled by resolve_facecam outside any transaction
+    source_recorded_at: datetime | None = None  # finder-v3: the campaign recency rule (invariant 13)
 
 
 def resolve_facecam(
@@ -511,6 +512,7 @@ def _render_and_qa(
         probe_fn=deps.qa_probe,
         youtube_title=title if title is not None else inputs.title,
         face_check_fn=deps.qa_face_check,
+        source_recorded_at=inputs.source_recorded_at,
     )
     return manifest, report
 
@@ -1072,6 +1074,7 @@ class Pipeline:
             captions=_captions(cand),
             title=cand.title,
             source_id=src.id,
+            source_recorded_at=src.recorded_at,
         )
 
     def _render(self, cand_id: int) -> None:
@@ -1301,6 +1304,7 @@ def begin_rerender(
             captions=_captions(cand),
             title=cand.title,
             source_id=src.id,
+            source_recorded_at=src.recorded_at,
         )
         return RerenderJob(
             clip_id=clip_id,
@@ -1452,6 +1456,7 @@ def _requalify(settings: Settings, deps: PipelineDeps, s: Session, clip: ClipRow
         probe_fn=deps.qa_probe,
         youtube_title=lin.candidate.title,
         face_check_fn=deps.qa_face_check,
+        source_recorded_at=lin.source.recorded_at,
     )
 
 

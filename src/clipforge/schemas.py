@@ -462,6 +462,7 @@ class Source(BaseModel):
     folder_url: str | None = Field(default=None, description="Folder link this file was listed from (PRD F17).")
     downloaded_at: datetime | None = None
     purged_at: datetime | None = None
+    recorded_at: datetime | None = Field(default=None, description="finder-v3: when the footage was recorded.")
 
 
 # --------------------------------------------------------------------------------------------------

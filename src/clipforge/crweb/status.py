@@ -83,7 +83,7 @@ def read_rejections(
         with browser.open() as cr:
             cr.goto(browser.sel.submissions_url)
             text = cr.text("main", "the submissions list")
-    except StopAutomation as exc:
+    except StopAutomation as exc:  # Browser.open turns any other browser error into StopAutomation too
         with session_scope(factory) as s:
             pace.finish(s, action_id, "halted", str(exc))
         return 0

@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge import heartbeat
 from clipforge.chat import link
 from clipforge.chat.irc import (
+    LOGIN_RE,
     ChatLine,
     Connection,
     JoinLimiter,
@@ -60,6 +61,8 @@ def watched_logins(session: Session, limit: int) -> list[str]:
     for camp in session.scalars(select(CampaignRow).where(CampaignRow.status == CampaignStatus.ACTIVE)):
         for login in camp.stream_channels or []:
             login = str(login).lower()
+            if not LOGIN_RE.fullmatch(login):
+                continue  # schemas validates logins; rows written by hand could still hold anything
             if login not in logins:
                 logins.append(login)
     return logins[:limit]

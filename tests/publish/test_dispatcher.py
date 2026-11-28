@@ -870,3 +870,31 @@ def test_rejection_by_upload_post_fails_the_post(
     (post,) = posts(session, clip)
     assert post.state is PostState.FAILED
     assert "x_err" in (post.error or "")
+
+
+def test_campaign_rules_are_checked_again_before_posting(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """Invariant 13 (review B3): an approved clip that breaks its campaign's length rule is refused, nothing posts."""
+    clip = approved_clip(factory, session, max_clip_s=20)  # the clip is 35 s
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    refused = [e.detail for e in alerts_of(session, "gate_refused")]
+    assert any("at most 20s" in d for d in refused)
+
+
+def test_an_overlay_campaign_without_the_render_manifest_is_refused(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    overlay = {
+        "path": "campaigns/assets/x/o.png",
+        "position": {"x_pct": 50, "y_pct": 30},
+        "scale": 0.5,
+        "full_duration": True,
+    }
+    clip = approved_clip(factory, session, overlay=overlay)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("render manifest" in e.detail for e in alerts_of(session, "gate_refused"))

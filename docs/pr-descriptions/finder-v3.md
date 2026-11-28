@@ -157,7 +157,7 @@ Full notes in `docs/research/gemini-video-verified.md`.
 
 ## Tests
 
-- 1692 passed, 19 skipped (`make lint test`).
+- 1705 passed, 19 skipped (`make lint test`).
 - `mypy --strict` is clean on schemas/compliance.
 - 105 tests passed inside the branch image, including the real-ffmpeg window cut and skim proxy.
 - Headless Chromium launches in the image as the `clipforge` user.
@@ -173,6 +173,32 @@ New suites:
 - `tests/track/test_gaps_report.py`;
 - pipeline rotation / paused / no-new-footage / never re-rank;
 - `tests/compliance` invariants 13-17.
+
+## Compliance review
+
+The compliance-reviewer subagent found 6 blocking issues. Five are fixed, with tests:
+
+- **B1:** auto-submit only runs in live publish mode; private test posts are never submitted.
+- **B2:** any browser error halts like a stop, and a failed join is recorded and never retried.
+- **B3:** the recency rule checks the VOD's recorded time (new `sources.recorded_at`) in QA and before publishing,
+  and the pre-publish gate now has dispatcher tests.
+- **B4:** discovery's HTTP client refuses redirects off contentrewards.com.
+- **B5:** a discovered campaign with the same title as an existing one gets its own slug.
+
+The sixth (**B6**) is your explicit approval of the relaxed CLAUDE.md rule and the $50 cap: see "Needs your
+approval" above.
+
+Should-fixes done:
+- verdicts never guess a recency or length;
+- a policy rule's quote must read like that policy;
+- no line breaks or bad logins reach IRC;
+- the Gemini caps can only be lowered in config;
+- `cf cr login` takes the profile lock;
+- the pre-publish check matches tags like QA;
+- chat logs are deleted 30 days after the stream (`chat.keep_days`).
+
+Not done: S5 (checking the element type before filling; the selector check and the page-level password stop remain),
+S7 (blocking third-party requests in the browser).
 
 ## Known limits
 

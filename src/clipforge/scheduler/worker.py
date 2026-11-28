@@ -145,6 +145,9 @@ def job_purge_sources(ctx: WorkerContext) -> None:
         return
     with session_scope(ctx.factory) as session:
         purge(session, ctx.settings)
+    from clipforge.chat.link import purge_old_chat
+
+    purge_old_chat(ctx.factory, ctx.settings, now=ctx.clock())
 
 
 def job_vod_discovery(ctx: WorkerContext) -> None:

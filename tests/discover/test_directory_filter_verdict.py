@@ -125,3 +125,20 @@ def test_quotes_match_ignoring_case_spacing_and_ellipsis() -> None:
     assert quote_found("CLIP streamer a's  gta 6 streams", PAGE)
     assert quote_found("Only clips ... last 7 days", PAGE)
     assert not quote_found("Only clips from the last 14 days", PAGE)
+
+
+def test_verdicts_never_guess_and_policy_quotes_must_fit() -> None:
+    """Review S1/S2: no invented recency or length; a policy capability needs a quote that reads like it."""
+    page = PAGE + " Use the trending sound. Make it funny. Recent streams only. Keep it short."
+    ctx = JudgeContext(page_text=page, our_platforms=OURS, facts=AccountFacts())
+    assert judge(rule("Recent streams only", "recency_days", "recency_window"), ctx).verdict is RuleVerdict.UNCLEAR
+    assert judge(rule("Keep it short", "clip_length", "clip_length"), ctx).verdict is RuleVerdict.UNCLEAR
+    assert (
+        judge(ExtractedRule("Use the trending sound", "other", "copy_style", {"text": "trending sound"}), ctx).verdict
+        is RuleVerdict.UNCLEAR
+    )
+    assert (
+        judge(ExtractedRule("Make it funny", "other", "copy_style", {"text": "funny"}), ctx).verdict
+        is RuleVerdict.SUPPORTED
+    )
+    assert judge(rule("Make it funny", "never_delete_posts"), ctx).verdict is RuleVerdict.UNCLEAR

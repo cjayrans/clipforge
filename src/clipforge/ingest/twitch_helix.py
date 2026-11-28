@@ -353,6 +353,7 @@ def decide(session: Session, settings: Settings, proposal_id: int, *, add: bool,
     if not sources:
         return f"Not registered: {row.url} was refused (see the alert)."
     row.decision, row.decided_at, row.source_id = "added", now, sources[0].id
+    sources[0].recorded_at = sources[0].recorded_at or row.vod_created_at
     record_event(
         session, "vod_proposal", row.id, "pending", "added", actor="operator", detail=f"source {sources[0].id}"
     )

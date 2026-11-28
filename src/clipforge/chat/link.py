@@ -57,6 +57,8 @@ def link_ended(factory: sessionmaker[Session], settings: Settings, helix: HelixC
             record_event(s, "chat_stream", row.id, "ended", "linked", detail=f"VOD {vod.video_id}")
             for camp in campaigns_for(s, login):
                 sources = registry.add_source(s, settings, camp.id, vod.url)
+                for src in sources:
+                    src.recorded_at = src.recorded_at or vod.created_at
                 if sources and row.source_id is None:
                     row.source_id = sources[0].id
                 if sources:
@@ -67,3 +69,26 @@ def link_ended(factory: sessionmaker[Session], settings: Settings, helix: HelixC
                     )  # fmt: skip
         linked += 1
     return linked
+
+
+def purge_old_chat(factory: sessionmaker[Session], settings: Settings, *, now: datetime) -> int:
+    """Delete chat logs of streams that ended more than `chat.keep_days` ago (they hold other people's messages and
+    ids; once the VOD was ranked the crowd signals are on the candidates). Returns how many files were deleted."""
+    cutoff = now - timedelta(days=settings.app.chat.keep_days)
+    deleted = 0
+    with session_scope(factory) as s:
+        rows = s.scalars(
+            select(ChatStreamRow).where(
+                ChatStreamRow.ended_at.is_not(None), ChatStreamRow.ended_at < cutoff, ChatStreamRow.path != ""
+            )
+        ).all()
+        for row in rows:
+            path = settings.data_dir / row.path
+            if path.is_file():
+                path.unlink()
+                deleted += 1
+            row.path = ""
+            record_event(
+                s, "chat_stream", row.id, "ended", "purged", detail=f"older than {settings.app.chat.keep_days} days"
+            )
+    return deleted

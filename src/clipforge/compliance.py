@@ -720,7 +720,7 @@ def campaign_rule_problems(
         for tag in campaign.required_tags:
             if platform is Platform.X and contains_url(tag):
                 continue
-            if tag.lower() not in text.lower():
+            if not has_tag(text, tag):
                 problems.append(f"{platform.value} caption is missing the required text {tag!r}")
     if campaign.overlay is not None:
         ov = manifest.overlay if manifest is not None else None
@@ -728,12 +728,17 @@ def campaign_rule_problems(
             problems.append("the campaign overlay is not on the clip")
         elif campaign.overlay.full_duration and not ov.full_duration:
             problems.append("the campaign overlay must cover the whole clip")
-    if campaign.recent_vod_days is not None and source_recorded_at is not None:
-        age = ((now or datetime.now(source_recorded_at.tzinfo)) - source_recorded_at).total_seconds() / 86400
-        if age > campaign.recent_vod_days:
-            problems.append(
-                f"footage is {age:.0f} days old; the campaign takes the last {campaign.recent_vod_days} days"
-            )
+    if campaign.recent_vod_days is not None:
+        if source_recorded_at is not None:
+            age = ((now or datetime.now(source_recorded_at.tzinfo)) - source_recorded_at).total_seconds() / 86400
+            if age > campaign.recent_vod_days:
+                problems.append(
+                    f"footage is {age:.0f} days old; the campaign takes the last {campaign.recent_vod_days} days"
+                )
+        elif campaign.rules:
+            # A campaign set up by discovery has its sources registered with their recording time; an unknown time
+            # cannot be shown to be recent. (Hand-registered campaigns keep the operator's check at registration.)
+            problems.append("the footage's recording time is unknown, and the campaign takes recent streams only")
     return problems
 
 
