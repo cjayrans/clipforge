@@ -142,3 +142,27 @@ def test_verdicts_never_guess_and_policy_quotes_must_fit() -> None:
         is RuleVerdict.SUPPORTED
     )
     assert judge(rule("Make it funny", "never_delete_posts"), ctx).verdict is RuleVerdict.UNCLEAR
+
+
+AFTER = "Clip Streamer C's GTA 6 streams. Check the requirement doc for more details. Use the official sound."
+
+
+def test_only_after_join_unclear_rules_are_deferred() -> None:
+    ctx = JudgeContext(page_text=AFTER + " " + PAGE, our_platforms=OURS, facts=AccountFacts())
+    no_login = judge(rule("Clip Streamer C's GTA 6 streams", "twitch_vods", "footage_source"), ctx)
+    assert no_login.verdict is RuleVerdict.UNCLEAR
+    assert no_login.deferred
+    doc = ExtractedRule(
+        "Check the requirement doc for more details", "other", None, unclear=True, why="a doc we cannot see"
+    )
+    assert judge(doc, ctx).deferred
+    flagged = ExtractedRule("Clip Streamer C's GTA 6 streams", "other", None, unclear=True, why="?", after_join=True)
+    assert judge(flagged, ctx).deferred
+    # never deferred: unsupported, invented quotes, missing account facts, ambiguous rules
+    assert not judge(rule("Use the official sound", "required_sound", "audio_requirements"), ctx).deferred
+    assert not judge(rule("Check the requirement doc, then post daily", "twitch_vods", channels=[]), ctx).deferred
+    facts = judge(rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), ctx)
+    assert facts.verdict is RuleVerdict.UNCLEAR
+    assert not facts.deferred
+    vague = ExtractedRule("Use the official sound", "other", None, unclear=True, why="which sound?")
+    assert not judge(vague, ctx).deferred

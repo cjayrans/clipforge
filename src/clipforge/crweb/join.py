@@ -72,6 +72,13 @@ def apply_brief(
                 s, blocked, stage="post_join", campaign_name=lst.title, campaign_url=lst.url,
                 rate_usd=best_rate(full, []), budget_remaining_usd=lst.budget_left_usd, campaign_id=row.id, now=now,
             )  # fmt: skip
+        deferred = [p for p in pre_join or [] if p.deferred]
+        if deferred:
+            gaps.log_join_outcome(
+                s, deferred, campaign_name=lst.title, campaign_url=lst.url, campaign_id=row.id,
+                active=status is CampaignStatus.ACTIVE, rate_usd=best_rate(full, []),
+                budget_remaining_usd=lst.budget_left_usd, still_blocked=blocked, now=now,
+            )  # fmt: skip
         new = [r for r in blocked if pre_join is None or r.text not in {p.text for p in pre_join}]
         if status is CampaignStatus.PAUSED:
             shown = "; ".join(f"{r.verdict.value}: {r.text[:90]}" for r in (new or blocked)[:4]) or why[:300]

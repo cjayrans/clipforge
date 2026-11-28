@@ -90,3 +90,18 @@ def test_since_parsing() -> None:
     assert parse_since("2w") == timedelta(weeks=2)
     with pytest.raises(ValueError, match="--since must look like"):
         parse_since("a week")
+
+
+def test_deferred_joins_are_not_money_blocked_and_are_listed(session: Session) -> None:
+    from clipforge.track.gaps_report import deferred_joins
+
+    doc = r("Check the requirement doc", RuleCategory.OTHER, RuleVerdict.UNCLEAR)
+    gaps.log_gaps(session, [doc], stage="deferred", campaign_name="D", campaign_url="u/d", rate_usd=2.0,
+                  budget_remaining_usd=800, now=NOW - timedelta(days=1))  # fmt: skip
+    gaps.log_join_outcome(session, [doc], campaign_name="D", campaign_url="u/d", campaign_id=None, active=True,
+                          rate_usd=2.0, budget_remaining_usd=800, now=NOW)  # fmt: skip
+    assert gap_groups(session, since=timedelta(days=7), now=NOW) == []
+    joins = deferred_joins(session, since=timedelta(days=7), now=NOW)
+    assert joins == [("D", "resolved", "Check the requirement doc")]
+    md = render_markdown([], since=timedelta(days=7), now=NOW, joins=joins)
+    assert "| D | resolved | Check the requirement doc |" in md

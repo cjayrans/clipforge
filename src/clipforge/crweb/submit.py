@@ -27,10 +27,11 @@ from clipforge.schemas import PostState, PublishMode, SubmissionState, hosted_on
 log = logging.getLogger(__name__)
 
 
-def auto_submits(settings: Settings, submission_url: str) -> bool:
-    """True when this campaign's posts are submitted by the browser (so the Submit-now message can say so)."""
+def auto_submits(settings: Settings, submission_url: str, *, made_in: PublishMode | None) -> bool:
+    """True when this post is submitted by the browser (so the Submit-now message can say so): a post made in live
+    mode, on a contentrewards.com campaign, with automation on and verified selectors."""
     cfg = settings.app.crweb
-    if settings.publish_mode is not PublishMode.LIVE:
+    if made_in is not PublishMode.LIVE:
         return False  # dry-run and private test posts are never submitted to a brand (COMPLIANCE note 4)
     if not cfg.enabled or hosted_on(submission_url) != "contentrewards":
         return False
@@ -64,6 +65,8 @@ def due(session: Session, settings: Settings, *, now: datetime) -> list[Due]:
     for sub, post, camp in rows:
         if post.post_url is None or post.id in tried or hosted_on(camp.submission_url) != "contentrewards":
             continue
+        if post.publish_mode != PublishMode.LIVE.value:
+            continue  # made in dry-run or private mode (or before modes were recorded): never auto-submitted
         if (urlsplit(post.post_url).hostname or "").endswith(".invalid"):
             continue  # dry-run fake URL: never submitted
         if sub.deadline_at - margin <= now:
@@ -77,8 +80,6 @@ def submit_due(
 ) -> int:
     """Submit at most one due post. Returns 1 when one was submitted."""
     now = now or utcnow()
-    if settings.publish_mode is not PublishMode.LIVE:
-        return 0  # private posts are SELF_ONLY and unbranded: submitting one would burn the clip (invariant 7)
     if browser.usable() is not None:
         return 0
     with session_scope(factory) as s:

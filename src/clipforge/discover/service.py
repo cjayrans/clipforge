@@ -31,7 +31,7 @@ from clipforge.discover import gaps
 from clipforge.discover.directory import Detail, DirectoryClient, DirectoryError, Listing, parse_detail, parse_directory
 from clipforge.discover.filter import best_rate, screen_detail, screen_listing
 from clipforge.discover.rules import Extraction, RulesError, extract_rules
-from clipforge.discover.verdict import JudgeContext, blocking, judge_all
+from clipforge.discover.verdict import JudgeContext, blocking_before_join, judge_all
 from clipforge.rank.claude_client import ClaudeClient
 from clipforge.rank.profile import ProfileError, load_profile
 from clipforge.review import alerts
@@ -54,6 +54,7 @@ class Checked:
     rules: list[CampaignRule] = field(default_factory=list)
     kind: str = ""
     rate: float | None = None
+    deferred: list[CampaignRule] = field(default_factory=list)  # checked after joining
 
 
 @dataclass
@@ -97,6 +98,8 @@ class DiscoveryReport:
             ]
             if c.reasons:
                 lines += [f"- {r}" for r in c.reasons] + [""]
+            if c.deferred:
+                lines += [f"- checked after joining: {r.text[:100]} ({r.why})" for r in c.deferred] + [""]
             if c.rules:
                 lines += ["| verdict | category | capability | rule | why |", "|---|---|---|---|---|"]
                 for r in c.rules:
@@ -253,12 +256,13 @@ def run_discovery(
         rules = judge_all(visible, judge_context(settings, detail))
         rate = best_rate(detail, ours)
         reasons = screen_detail(detail, cfg, ours, extraction.kind).reasons
-        blocked = blocking(rules)
-        reasons += [f"{r.verdict.value}: {r.text[:100]} ({r.why})" for r in blocked]
+        hard, deferred = blocking_before_join(rules)
+        blocked = hard + deferred if hard else hard  # skipped: every non-supported rule is a gap
+        reasons += [f"{r.verdict.value}: {r.text[:100]} ({r.why})" for r in hard]
         if not rules:
             reasons.append("no rules could be read from the page")
         decision = "skipped" if reasons else "would_join"
-        item = Checked(lst, decision, reasons, rules, extraction.kind, rate)
+        item = Checked(lst, decision, reasons, rules, extraction.kind, rate, deferred=[] if hard else deferred)
         report.items.append(item)
         if dry_run:
             continue
@@ -266,6 +270,12 @@ def run_discovery(
             if blocked:
                 gaps.log_gaps(
                     s, blocked, stage="pre_join", campaign_name=lst.title, campaign_url=lst.url, rate_usd=rate,
+                    budget_remaining_usd=lst.budget_left_usd, now=now,
+                )  # fmt: skip
+        if decision == "would_join" and item.deferred:
+            with session_scope(factory) as s:
+                gaps.log_gaps(
+                    s, item.deferred, stage="deferred", campaign_name=lst.title, campaign_url=lst.url, rate_usd=rate,
                     budget_remaining_usd=lst.budget_left_usd, now=now,
                 )  # fmt: skip
         if decision == "would_join":

@@ -1,6 +1,6 @@
 ---
 name: rules_extract
-version: "2"
+version: "3"
 model_role: rules
 notes: "finder-v3. Sonnet reads a Content Rewards campaign page (before joining: the public page; after joining: the full brief) and lists every rule, each mapped to a pipeline capability. Structured output (output_config.format). The verdict is decided in code (discover/verdict.py), never by the model. Variables $catalogue, $categories, $page."
 ---
@@ -25,6 +25,9 @@ automated clipping pipeline can follow each one. Be complete and literal:
 - A notice that requirements or files are visible only after joining is not a rule: leave it out (the full
   brief is checked again after joining). A rule that points to an external document (Notion, Google Doc,
   a website) for more rules IS a rule: list it as unclear.
+- `after_join`: true only when a rule is unclear because its details are shown after joining (the
+  streamer's channel login is not on this page, "see the requirement doc", requirements or files hidden
+  until joining). False for everything else, and for every rule that is clear.
 
 Capabilities:
 $catalogue

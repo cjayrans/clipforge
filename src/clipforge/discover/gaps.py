@@ -99,3 +99,47 @@ def log_rejection(
     row.budget_remaining_usd = budget_remaining_usd
     session.flush()
     return created
+
+
+def log_join_outcome(
+    session: Session,
+    deferred: Sequence[CampaignRule],
+    *,
+    campaign_name: str,
+    campaign_url: str,
+    campaign_id: int | None,
+    active: bool,
+    rate_usd: float | None,
+    budget_remaining_usd: float | None,
+    still_blocked: Sequence[CampaignRule] = (),
+    now: datetime | None = None,
+) -> None:
+    """A campaign joined with rules deferred to the post-join check: one `join_outcome` row per deferred rule,
+    verdict `resolved` (the full brief made it ACTIVE) or `paused` (something was still unsupported or unclear)."""
+    now = now or utcnow()
+    why = (
+        "the full brief after joining supported every rule: campaign ACTIVE"
+        if active
+        else "still blocked after joining: " + "; ".join(f"{r.verdict.value}: {r.text[:80]}" for r in still_blocked[:3])
+    )
+    for r in deferred:
+        key = rule_key(r.text)
+        row = session.scalars(
+            select(RuleGapRow).where(
+                RuleGapRow.campaign_url == campaign_url, RuleGapRow.stage == "join_outcome", RuleGapRow.rule_key == key
+            )
+        ).first()
+        if row is None:
+            row = RuleGapRow(at=now, campaign_url=campaign_url, stage="join_outcome", rule_key=key)
+            session.add(row)
+        row.last_seen_at = now
+        row.campaign_name = campaign_name[:200]
+        row.campaign_id = campaign_id
+        row.rate_usd = rate_usd
+        row.budget_remaining_usd = budget_remaining_usd
+        row.rule_text = r.text[:1000]
+        row.category = r.category.value
+        row.verdict = "resolved" if active else "paused"
+        row.why = why[:400]
+        row.enhancement = r.enhancement or "Read this detail before joining (it shows only after joining)"
+    session.flush()

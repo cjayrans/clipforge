@@ -3,7 +3,14 @@
 Base: `feat/moments-v2`. Keeps its whole-VOD scan, stall watchdog, spend guard, VOD handling, cross-source selection
 and calibration. Nothing merged, nothing restarted, `.env` never read, `PUBLISH_MODE` untouched.
 
-## Needs your approval (policy changes)
+## Approved by Carson (2026-11-28)
+
+Carson approved, in this session on 2026-11-28: the relaxed Content Rewards rule in CLAUDE.md, invariants
+13-17, the `schemas.py` contract change, and the $50 monthly cap. The items below are what was approved.
+The follow-up adds one more optional field on that contract (`CampaignRule.deferred`) and one on
+`SubmissionNotice` (`publish_mode`), both for the two changes he asked for.
+
+## Policy changes (approved)
 
 1. **Content Rewards automation (CLAUDE.md non-negotiable and PRD §3 changed).** The current Creator Terms (17 Nov
    2026) have no clause on automated access, joining or submitting. Whop's Terms (9 Oct 2026, §5) explicitly ban
@@ -117,12 +124,9 @@ Full notes in `docs/research/gemini-video-verified.md`.
     - sound campaigns used up the nightly check budget.
   - It also found that a campaign registered from its Whop link wasn't recognised under its contentrewards.com URL
     (same UUID); fixed.
-  - **Decision for you:** the best-paid stream-clipping campaign, BrettLiftsXP ($2/1K TikTok, 77 % left), is
-    skipped only because its page gives no Twitch login and points to a "Requirement Doc". Both are probably
-    visible after joining. Under "join only if every rule is supported" that is correct, but it means such
-    campaigns are never joined. Option: let an *unclear because it is only visible after joining* rule through to
-    the join, where the post-join check pauses the campaign if it is still unsupported. Not changed without your
-    OK.
+  - **Decided (Carson, 2026-11-28):** BrettLiftsXP ($2/1K TikTok, 77 % left) was skipped only because its page
+    gives no Twitch login and points to a "Requirement Doc". Both are details shown after joining. Such rules now pass
+    through to the join (see "Rules checked after joining" below).
 - **Boeshi source 2: NOT RUN.** The container environment has **no `GEMINI_API_KEY` and no
   `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET`**, so there is no Gemini and no viewer clips. The finder stops with its
   message before downloading or spending anything (tested). Once you add a paid-project Gemini key and the Twitch app
@@ -157,7 +161,7 @@ Full notes in `docs/research/gemini-video-verified.md`.
 
 ## Tests
 
-- 1711 passed, 19 skipped (`make lint test`).
+- 1720 passed, 19 skipped (`make lint test`).
 - `mypy --strict` is clean on schemas/compliance.
 - 105 tests passed inside the branch image, including the real-ffmpeg window cut and skim proxy.
 - Headless Chromium launches in the image as the `clipforge` user.
@@ -206,11 +210,37 @@ Should-fixes done:
 Not done: S5 (checking the element type before filling; the selector check and the page-level password stop remain),
 S7 (blocking third-party requests in the browser).
 
+## Rules checked after joining (follow-up, 2026-11-28)
+
+- A rule that is unclear **only** because its details show after joining no longer blocks the join. That
+  covers a missing channel login, "see the requirement doc", and requirements hidden until joining.
+- Two things mark a rule this way. The model sets the new `after_join` flag (`rules_extract` v3), and code
+  defers on its own for a missing Twitch login and for requirement-doc/hidden-requirement wording.
+- These are never deferred:
+  - unsupported rules (they still block);
+  - quotes not on the page;
+  - quotes that don't fit their capability;
+  - missing account facts;
+  - other ambiguous rules.
+- The full brief is checked again after joining. Anything still unsupported or unclear registers the campaign
+  **PAUSED**: nothing is clipped, and you get an alert.
+- `rule_gaps` logs each deferred rule at the join (stage `deferred`). After the post-join check it logs the
+  outcome per rule (stage `join_outcome`, verdict `resolved` or `paused`).
+- `cf report gaps` and the Sunday report list these joins in their own section. They don't count as money
+  blocked; a paused outcome's blocking rules count under `post_join` as before.
+- The Telegram Join message says how many details are checked after joining.
+
+## Publish mode per post (follow-up, 2026-11-28)
+
+- Each post records the publish mode it was made in: `posts.publish_mode`, set once when the dispatcher makes
+  it.
+- Auto-submit only submits posts made in live mode, whatever the mode is now. Posts made in dry-run or
+  private mode, and posts made before this migration (NULL), are never auto-submitted.
+- The Submit-now message says "Auto-submit is on" only for such posts.
+- This removes the earlier limit about switching modes inside a post's 30-minute window.
+
 ## Known limits
 
-- Auto-submit checks the publish mode at submit time, not the mode each post was made in. Switching from private
-  to live within 30 minutes of a private test post could submit that post. Don't switch modes inside a post's
-  30-minute window (or let me record the mode per post).
 - A discovered campaign with supplied (Drive/Dropbox) footage and a recency rule has no recording time, so its
   clips fail QA (fails closed).
 

@@ -31,6 +31,7 @@ class ExtractedRule:
     unclear: bool = False
     why: str = ""
     enhancement: str = ""
+    after_join: bool = False  # the model: unclear only because the details show after joining
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,33 @@ def _reads_like(capability: str, text: str) -> bool:
     return any(w in low for w in words)
 
 
+# Unclear rules whose missing detail is the kind the full brief shows after joining (code safety net next to the
+# model's `after_join` flag).
+AFTER_JOIN_RE = re.compile(
+    r"after join|once you join|visible (?:once|after)|join to (?:see|unlock)|hidden until|requirements? doc|"
+    r"requirements? document|reference (?:file|material|doc)|creator requirement|see the brief|check the brief",
+    re.I,
+)
+NEVER_DEFERRED = ("not on the campaign page", "does not read like", "in config")
+
+
+def deferrable(r: ExtractedRule, rule: CampaignRule) -> bool:
+    """An UNCLEAR rule whose only problem is that its details show after joining. Unsupported rules, invented quotes,
+    quotes that do not fit their capability and missing account facts are never deferred."""
+    if rule.verdict is not RuleVerdict.UNCLEAR or any(n in rule.why for n in NEVER_DEFERRED):
+        return False
+    if rule.capability == "twitch_vods" and rule.why.startswith("no valid Twitch channel login"):
+        return True
+    return bool(r.unclear and (r.after_join or AFTER_JOIN_RE.search(f"{r.text} {r.why}")))
+
+
 def judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
+    """The verdict on one rule; an after-join-only unclear rule is marked `deferred` (pre-join use only)."""
+    rule = _judge(r, ctx)
+    return rule.model_copy(update={"deferred": True}) if deferrable(r, rule) else rule
+
+
+def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     U, S, Q = RuleVerdict.UNSUPPORTED, RuleVerdict.SUPPORTED, RuleVerdict.UNCLEAR
     if not quote_found(r.text, ctx.page_text):
         return _rule(r, Q, "the quoted rule is not on the campaign page (model paraphrased or invented it)")
@@ -214,4 +241,11 @@ def judge_all(rules: Sequence[ExtractedRule], ctx: JudgeContext) -> list[Campaig
 
 
 def blocking(rules: Sequence[CampaignRule]) -> list[CampaignRule]:
+    """Every rule that is not supported (after joining, all of these block)."""
     return [r for r in rules if r.verdict is not RuleVerdict.SUPPORTED]
+
+
+def blocking_before_join(rules: Sequence[CampaignRule]) -> tuple[list[CampaignRule], list[CampaignRule]]:
+    """(rules that block the join, rules deferred to the post-join check)."""
+    blocked = blocking(rules)
+    return [r for r in blocked if not r.deferred], [r for r in blocked if r.deferred]

@@ -34,10 +34,9 @@ def db(engine: Engine) -> sessionmaker[Session]:
 
 @pytest.fixture
 def on(settings: Settings) -> Settings:
-    """Automation on, and live publish mode in the config object (auto-submit runs only for live posts). The browser
-    is a fake and nothing is published: the PUBLISH_MODE environment guard is untouched."""
+    """Automation on (the config stays in dry-run: auto-submit looks at the mode each post was made in)."""
     crweb = settings.app.crweb.model_copy(update={"enabled": True})
-    app = settings.app.model_copy(update={"crweb": crweb, "publish_mode": PublishMode.LIVE})
+    app = settings.app.model_copy(update={"crweb": crweb})
     s = Settings(app, settings.secrets, settings.env)
     (s.data_dir / app.crweb.profile_dir).mkdir(parents=True, exist_ok=True)
     return s
@@ -116,7 +115,7 @@ def test_one_session_at_a_time(tmp_path: Path) -> None:
 def test_automation_off_or_unverified_selectors_do_nothing(settings: Settings, db: sessionmaker[Session]) -> None:
     br = Browser(settings, db, context_factory=lambda _p, _h: None, selectors=SEL)
     assert br.usable() == "crweb.enabled is false"
-    assert not auto_submits(settings, CAMP)  # the example config ships with automation off
+    assert not auto_submits(settings, CAMP, made_in=PublishMode.LIVE)  # the example config ships with automation off
 
 
 def test_pace_one_join_a_night_three_a_week(on: Settings, db: sessionmaker[Session]) -> None:
@@ -147,10 +146,15 @@ def test_config_can_never_loosen_the_pace() -> None:
 
 
 def _live_post(
-    f: Factory, *, submission_url: str = CAMP, url: str = "https://www.tiktok.com/@x/video/1"
+    f: Factory,
+    *,
+    submission_url: str = CAMP,
+    url: str = "https://www.tiktok.com/@x/video/1",
+    made_in: PublishMode | None = PublishMode.LIVE,
 ) -> SubmissionRow:
+    """A live post; `made_in` is the publish mode recorded on it when it was made."""
     camp = f.campaign(url=submission_url, submission_url=submission_url)
-    post = f.post(f.clip(f.candidate(f.source(camp))))
+    post = f.post(f.clip(f.candidate(f.source(camp))), publish_mode=made_in.value if made_in else None)
     transition(f.session, post, PostState.PUBLISHING)
     post.post_url = url
     post.published_at = NOW
@@ -204,7 +208,7 @@ def test_whop_campaigns_never_touch_the_browser(on: Settings, db: sessionmaker[S
     page = FakePage({})
     assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
     assert page.actions == []
-    assert not auto_submits(on, whop)
+    assert not auto_submits(on, whop, made_in=PublishMode.LIVE)
 
 
 def test_too_close_to_the_deadline_is_left_to_the_operator(on: Settings, db: sessionmaker[Session]) -> None:
@@ -215,18 +219,28 @@ def test_too_close_to_the_deadline_is_left_to_the_operator(on: Settings, db: ses
     assert page.actions == []
 
 
-@pytest.mark.parametrize("mode", [PublishMode.DRY_RUN, PublishMode.PRIVATE])
-def test_private_and_dry_run_posts_are_never_submitted(
-    on: Settings, db: sessionmaker[Session], mode: PublishMode
+@pytest.mark.parametrize("made_in", [PublishMode.DRY_RUN, PublishMode.PRIVATE, None])
+def test_posts_not_made_in_live_mode_are_never_submitted(
+    on: Settings, db: sessionmaker[Session], made_in: PublishMode | None
 ) -> None:
-    """Review B1: a private test post is SELF_ONLY and unbranded; submitting it would burn the clip."""
-    test = Settings(on.app.model_copy(update={"publish_mode": mode}), on.secrets, on.env)
+    """A private test post is SELF_ONLY and unbranded; submitting it would burn the clip. The mode recorded on the
+    post decides, so switching modes later never makes an old private post submittable (None: made before 0006)."""
     with session_scope(db) as s:
-        _live_post(Factory(s))
+        _live_post(Factory(s), made_in=made_in)
     page = FakePage(dict(SUBMIT_SCREENS))
-    assert submit_due(test, db, browser=browser(test, db, page), now=NOW + timedelta(minutes=2)) == 0
+    assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
     assert page.actions == []
-    assert not auto_submits(test, CAMP)
+    assert not auto_submits(on, CAMP, made_in=made_in)
+
+
+def test_a_post_made_in_live_mode_is_submitted_whatever_the_mode_is_now(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    private_now = Settings(on.app.model_copy(update={"publish_mode": PublishMode.PRIVATE}), on.secrets, on.env)
+    with session_scope(db) as s:
+        _live_post(Factory(s), made_in=PublishMode.LIVE)
+    page = FakePage(dict(SUBMIT_SCREENS))
+    assert submit_due(private_now, db, browser=browser(private_now, db, page), now=NOW + timedelta(minutes=2)) == 1
 
 
 def test_any_browser_error_halts_like_a_stop(on: Settings, db: sessionmaker[Session]) -> None:

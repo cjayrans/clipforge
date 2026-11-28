@@ -938,3 +938,15 @@ def test_recent_footage_still_posts(factory: Factory, session: Session, settings
     arm(factory)
     dispatch_due_slots(session, settings, FIRST_SLOT)
     assert posts(session, clip)
+
+
+def test_each_post_records_the_publish_mode_it_was_made_in(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """finder-v3: auto-submit reads this (only posts made in live mode are ever submitted)."""
+    clip = approved_clip(factory, session)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    made = posts(session, clip)
+    assert made
+    assert {p.publish_mode for p in made} == {settings.publish_mode.value}

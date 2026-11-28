@@ -27,9 +27,15 @@ def join_text(row: DiscoveredCampaignRow) -> str:
         left = f", {(row.budget_total_usd - row.budget_paid_usd) / row.budget_total_usd * 100:.0f}% budget left"
     return (
         f"JOIN? {row.title}\n{rate}{left}, {row.participants or 0} creators, {', '.join(row.platforms)}\n"
-        f"Every visible rule is supported. Join it on the site, then send:\n/brief {row.id} <paste the full brief>\n"
+        f"Every visible rule is supported{_deferred_note(row)}. Join it on the site, then send:\n"
+        f"/brief {row.id} <paste the full brief>\n"
         "The brief is checked again (some rules only show after joining); any rule we cannot follow pauses it."
     )
+
+
+def _deferred_note(row: DiscoveredCampaignRow) -> str:
+    n = sum(1 for r in row.rules_json or [] if isinstance(r, dict) and r.get("deferred"))
+    return f" except {n} detail(s) shown only after joining" if n else ""
 
 
 def join_keyboard(url: str) -> InlineKeyboardMarkup:

@@ -27,7 +27,7 @@ from tests.rank.anthropic_mock import FakeAnthropic, json_text
 
 NOW = datetime(2026, 11, 28, 3, 40, tzinfo=UTC)
 CAMP = url("a")
-BRIEF = GOOD + " Creator requirements: Accounts must be dedicated to this streamer only."
+BRIEF = GOOD + " Creator requirements: Accounts must be dedicated to this streamer only. Check the requirement doc."
 JOINED = {
     CAMP: Screen(CAMP, elements={"text=Join Campaign": ""}, clicks={"text=Join Campaign": "joined"}),
     "joined": Screen(CAMP, elements={"text=Submit": "", "main": BRIEF}),
@@ -113,3 +113,64 @@ def test_a_captcha_during_join_halts_everything(on: Settings, db: sessionmaker[S
     decision, page = run(on, db, JOINED, GOOD_RULES)
     assert decision == "join_button"  # halted: no browser until the operator resumes
     assert page.actions == []
+
+
+def _deferred_pre_join(on: Settings) -> list[Any]:
+    from clipforge.discover.service import judge_context
+    from clipforge.discover.verdict import ExtractedRule, judge_all
+
+    lst = parse_directory(directory(card("a")))[0]
+    d = parse_detail(detail_page("a", description=GOOD + " Check Requirement Doc for more details."), lst)
+    raw = [
+        ExtractedRule("Check Requirement Doc for more details", "other", None, unclear=True, why="doc", after_join=True)
+    ]
+    rules = judge_all(raw, judge_context(on, d))
+    assert rules[0].deferred
+    return rules
+
+
+def run_deferred(on: Settings, db: sessionmaker[Session], brief_rules: dict[str, Any]) -> str:
+    page = FakePage(dict(JOINED))
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=SEL, sleep=lambda _s: None)
+    fake = FakeAnthropic(default=lambda _body: json_text(brief_rules))
+    claude = ClaudeClient("sk-test", ledger=db, app=on.app, http_client=fake.http_client(), backoff_s=0)
+    lst = parse_directory(directory(card("a")))[0]
+    detail = parse_detail(detail_page("a", description=GOOD), lst)
+    ext = Extraction(kind="stream_clipping", channels=["streamer_a"], summary="")
+    return join_campaign(on, db, detail, _deferred_pre_join(on), ext, browser=br, claude=claude, now=NOW)
+
+
+def test_a_deferred_join_that_the_full_brief_resolves_is_active_and_logged(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    assert run_deferred(on, db, GOOD_RULES) == "joined"
+    with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).one().status is CampaignStatus.ACTIVE
+        outcome = s.scalars(select(RuleGapRow).where(RuleGapRow.stage == "join_outcome")).one()
+        assert outcome.verdict == "resolved"
+        assert "ACTIVE" in outcome.why
+
+
+def test_a_deferred_join_still_unclear_after_joining_is_paused_and_logged(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    still = extraction(
+        GOOD_RULES["rules"]
+        + [
+            {
+                "text": "Check the requirement doc",
+                "category": "other",
+                "capability": "none",
+                "unclear": True,
+                "why": "the doc is a Notion page",
+                "after_join": True,
+            }
+        ],
+        channels=["streamer_a"],
+    )
+    assert run_deferred(on, db, still) == "paused"
+    with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).one().status is CampaignStatus.PAUSED
+        outcome = s.scalars(select(RuleGapRow).where(RuleGapRow.stage == "join_outcome")).one()
+        assert outcome.verdict == "paused"
+        assert "still blocked after joining" in outcome.why

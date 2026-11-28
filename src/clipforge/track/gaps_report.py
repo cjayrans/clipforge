@@ -18,6 +18,7 @@ from clipforge.config import Settings
 from clipforge.db import RuleGapRow, utcnow
 
 DIGEST_TOP = 5
+DEFERRED_STAGES = ("deferred", "join_outcome")
 
 
 @dataclass
@@ -61,6 +62,8 @@ def gap_groups(session: Session, *, since: timedelta, now: datetime | None = Non
     ).all()
     groups: dict[str, GapGroup] = {}
     for r in rows:
+        if r.stage in DEFERRED_STAGES:
+            continue  # joined anyway: not money blocked (see deferred_joins)
         g = groups.setdefault(r.category, GapGroup(category=r.category))
         g.rules += 1
         g.campaigns[r.campaign_url] = (r.budget_remaining_usd, r.rate_usd, r.campaign_name)
@@ -73,11 +76,33 @@ def gap_groups(session: Session, *, since: timedelta, now: datetime | None = Non
     return sorted(groups.values(), key=lambda g: (-g.budget_blocked, -len(g.campaigns), g.category))
 
 
+def deferred_joins(session: Session, *, since: timedelta, now: datetime | None = None) -> list[tuple[str, str, str]]:
+    """(campaign, outcome, rules) for campaigns joined with rules checked after joining. Outcome: resolved, paused,
+    or pending (deferred, no post-join check yet)."""
+    now = now or utcnow()
+    rows = session.scalars(
+        select(RuleGapRow).where(RuleGapRow.last_seen_at >= now - since, RuleGapRow.stage.in_(DEFERRED_STAGES))
+    ).all()
+    names: dict[str, str] = {}
+    outcomes: dict[str, str] = {}
+    texts: dict[str, list[str]] = {}
+    for r in rows:
+        names[r.campaign_url] = r.campaign_name
+        outcomes.setdefault(r.campaign_url, "pending")
+        if r.stage == "join_outcome":
+            outcomes[r.campaign_url] = r.verdict
+        if r.rule_text not in texts.setdefault(r.campaign_url, []):
+            texts[r.campaign_url].append(r.rule_text)
+    return [(names[u], outcomes[u], "; ".join(texts[u])[:300]) for u in names]
+
+
 def _money(v: float) -> str:
     return f"${v:,.0f}"
 
 
-def render_markdown(groups: list[GapGroup], *, since: timedelta, now: datetime) -> str:
+def render_markdown(
+    groups: list[GapGroup], *, since: timedelta, now: datetime, joins: list[tuple[str, str, str]] | None = None
+) -> str:
     days = since.total_seconds() / 86400
     total = sum(g.budget_blocked for g in groups)
     lines = [
@@ -104,6 +129,15 @@ def render_markdown(groups: list[GapGroup], *, since: timedelta, now: datetime) 
             lines += ["- Other ideas: " + "; ".join(e for e, _ in g.enhancements.most_common()[1:4])]
     if not groups:
         lines += ["", "No rule gaps in this period."]
+    if joins:
+        lines += [
+            "",
+            "## Joined with rules checked after joining",
+            "",
+            "| campaign | outcome | rules |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {n} | {o} | {t.replace('|', '/')} |" for n, o, t in joins]
     return "\n".join(lines) + "\n"
 
 
@@ -125,7 +159,8 @@ def report_gaps(session: Session, settings: Settings, since: str = "7d") -> str:
     """`cf report gaps`: the markdown report on stdout."""
     window = parse_since(since)
     now = utcnow()
-    return render_markdown(gap_groups(session, since=window, now=now), since=window, now=now)
+    joins = deferred_joins(session, since=window, now=now)
+    return render_markdown(gap_groups(session, since=window, now=now), since=window, now=now, joins=joins)
 
 
 def reports_root() -> Path:
@@ -143,5 +178,6 @@ def weekly_gap_report(
     groups = gap_groups(session, since=window, now=now)
     out = (out_dir or reports_root()) / f"rule-gaps-{now.astimezone(settings.app.tz):%Y-%m-%d}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_markdown(groups, since=window, now=now), encoding="utf-8")
+    joins = deferred_joins(session, since=window, now=now)
+    out.write_text(render_markdown(groups, since=window, now=now, joins=joins), encoding="utf-8")
     return out, render_digest(groups, since=window)

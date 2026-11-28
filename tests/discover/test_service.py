@@ -341,3 +341,68 @@ def test_a_discovered_campaign_never_overwrites_another_with_the_same_title(
         assert kept is not None
         assert kept.stream_channels == ["someone"]
         assert kept.url == "https://whop.com/experiences/x/campaigns/other"
+
+
+DEFER = "Clip Streamer C's GTA 6 streams. Check Requirement Doc for more details. No engagement bait."
+DEFER_RULES = extraction(
+    [
+        {
+            "text": "Clip Streamer C's GTA 6 streams",
+            "category": "footage_source",
+            "capability": "twitch_vods",
+            "unclear": True,
+            "why": "no Twitch login on the page",
+            "after_join": True,
+        },
+        {
+            "text": "Check Requirement Doc for more details",
+            "category": "other",
+            "capability": "none",
+            "unclear": True,
+            "why": "points to a doc shown after joining",
+            "after_join": True,
+        },
+        {"text": "No engagement bait", "category": "banned_content", "capability": "no_engagement_bait"},
+    ]
+)
+
+
+def _defer_pages() -> dict[str, str]:
+    return {
+        "https://contentrewards.com/c/discover/gtavi": directory(card("c", title="Streamer C GTA 6 Clipping")),
+        url("c"): detail_page("c", description=DEFER),
+    }
+
+
+def test_rules_shown_only_after_joining_do_not_block_the_join(settings: Settings, db: sessionmaker[Session]) -> None:
+    fake = FakeAnthropic(default=lambda _b: json_text(DEFER_RULES))
+    report = run_discovery(
+        settings, db, directory=FakeDirectory(_defer_pages()), claude=claude(fake, db, settings), now=NOW
+    )  # type: ignore[arg-type]
+    c = report.items[0]
+    assert c.decision == "join_button"
+    assert c.reasons == []
+    assert len(c.deferred) == 2
+    assert "checked after joining" in report.markdown()
+    with session_scope(db) as s:
+        rows = s.scalars(select(RuleGapRow)).all()
+        assert {(r.stage, r.verdict) for r in rows} == {("deferred", "unclear")}
+        assert len(rows) == 2
+
+
+def test_an_unsupported_rule_still_blocks_even_with_deferred_ones(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    rules = extraction(
+        DEFER_RULES["rules"]
+        + [{"text": "No engagement bait", "category": "audio_requirements", "capability": "required_sound"}]
+    )
+    fake = FakeAnthropic(default=lambda _b: json_text(rules))
+    report = run_discovery(
+        settings, db, directory=FakeDirectory(_defer_pages()), claude=claude(fake, db, settings), now=NOW
+    )  # type: ignore[arg-type]
+    c = report.items[0]
+    assert c.decision == "skipped"
+    assert c.deferred == []
+    with session_scope(db) as s:
+        assert {r.stage for r in s.scalars(select(RuleGapRow))} == {"pre_join"}

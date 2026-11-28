@@ -543,7 +543,10 @@ def _dispatch_slot(
                 alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, str(exc))
                 refused.add(platform)
                 continue
-            post = PostRow(clip_id=clip.id, clip_sha256=clip.sha256, platform=platform, slot_at=slot.at, created_at=now)
+            post = PostRow(
+                clip_id=clip.id, clip_sha256=clip.sha256, platform=platform, slot_at=slot.at, created_at=now,
+                publish_mode=settings.publish_mode.value,  # recorded once, when the post is made
+            )  # fmt: skip
             session.add(post)
             session.flush()
             post.request_id = str(post.id)

@@ -346,7 +346,8 @@ expires. A run that produces no clips sends an alert saying why.
   (prompt `skim_moments`), `inputs.py`, `finder.py` (entry `find_moments`; `pipeline._rank_crowd`).
 - Tables (migration 0006): `discovered_campaigns`, `rule_gaps`, `cr_actions`, `chat_streams`; campaigns gain
   `auto_register_vods`, `min_clip_s`, `max_clip_s`, `rules_json`, `source_page_url` and the `paused` status;
-  candidates gain `crowd_score`, `watched_score`, `crowd_json`, `gemini_json`.
+  candidates gain `crowd_score`, `watched_score`, `crowd_json`, `gemini_json`; sources gain `recorded_at`;
+  posts gain `publish_mode` (the mode each post was made in; auto-submit only for `live`).
 
 ### 4.10 costs
 `costs.record(service, model, units, unit_kind)` using prices in config; `costs.guard()` raises `SpendCapReached`

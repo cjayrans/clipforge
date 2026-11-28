@@ -270,6 +270,10 @@ class CampaignRule(BaseModel):
     verdict: RuleVerdict
     why: str = Field(default="", max_length=400)
     enhancement: str = Field(default="", max_length=300)
+    # finder-v3: unclear before joining ONLY because its details show after joining (no channel login on the public
+    # page, "see the requirement doc", hidden requirements). It does not block the join; the post-join check of the
+    # full brief decides (anything still unsupported or unclear pauses the campaign). Never set on unsupported rules.
+    deferred: bool = False
 
 
 HostedOn = Literal["contentrewards", "whop", "other"]
@@ -789,6 +793,7 @@ class SubmissionNotice(BaseModel):
     post_url: str
     platform: Platform
     deadline_at: datetime
+    publish_mode: PublishMode | None = None  # finder-v3: the mode the post was made in (auto-submit: live only)
 
 
 class ReconcileRow(BaseModel):

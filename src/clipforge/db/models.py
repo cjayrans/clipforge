@@ -364,6 +364,9 @@ class PostRow(Base):
     state: Mapped[PostState] = mapped_column(_enum(PostState, "post_state"), default=PostState.QUEUED)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    # finder-v3 (migration 0006): the publish mode the post was made in (dry_run / private / live). Auto-submit only
+    # submits posts made in live mode, whatever the mode is now. NULL for posts made before 0006: never auto-submitted.
+    publish_mode: Mapped[str | None] = mapped_column(String(16))
     # Views 24 h and 72 h after publishing (migration 0003), for moment-ranker calibration; filled later.
     views_24h: Mapped[int | None] = mapped_column(Integer)
     views_72h: Mapped[int | None] = mapped_column(Integer)

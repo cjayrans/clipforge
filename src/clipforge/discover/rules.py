@@ -56,6 +56,7 @@ def schema() -> dict[str, Any]:
             "capability": {"type": "string", "enum": [c.id for c in CATALOGUE] + ["none"]},
             "params": params,
             "unclear": {"type": "boolean"},
+            "after_join": {"type": "boolean"},
             "why": {"type": "string"},
             "enhancement": {"type": "string"},
         }
@@ -101,6 +102,7 @@ def extract_rules(client: ClaudeClient, page: str, *, model: str, prompt: Prompt
                 capability=None if cap in (None, "none") else str(cap),
                 params={k: v for k, v in (r.get("params") or {}).items() if v is not None},
                 unclear=bool(r.get("unclear")),
+                after_join=bool(r.get("after_join")),
                 why=str(r.get("why") or "")[:400],
                 enhancement=str(r.get("enhancement") or "")[:300],
             )

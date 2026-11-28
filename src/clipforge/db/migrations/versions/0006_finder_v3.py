@@ -127,6 +127,8 @@ def upgrade() -> None:
 
     with op.batch_alter_table("sources", schema=None) as batch_op:
         batch_op.add_column(sa.Column("recorded_at", clipforge.db.models.UTCDateTime(), nullable=True))
+    with op.batch_alter_table("posts", schema=None) as batch_op:
+        batch_op.add_column(sa.Column("publish_mode", sa.String(length=16), nullable=True))
     with op.batch_alter_table("candidates", schema=None) as batch_op:
         batch_op.add_column(sa.Column("crowd_score", sa.Float(), nullable=True))
         batch_op.add_column(sa.Column("watched_score", sa.Float(), nullable=True))
@@ -135,6 +137,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("posts", schema=None) as batch_op:
+        batch_op.drop_column("publish_mode")
     with op.batch_alter_table("sources", schema=None) as batch_op:
         batch_op.drop_column("recorded_at")
     with op.batch_alter_table("candidates", schema=None) as batch_op:
