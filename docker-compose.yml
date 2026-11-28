@@ -1,4 +1,4 @@
-# Two long-running services from one image (docs/ARCHITECTURE.md §7). They share ./data (SQLite + media) and
+# Long-running services from one image (docs/ARCHITECTURE.md §7). They share ./data (SQLite + media) and
 # talk only through the database. Never run `docker compose config`: it prints values loaded from .env.
 x-app: &app
   build:
@@ -30,3 +30,10 @@ services:
     command: ["cf", "bot"]
     environment:
       CLIPFORGE_SERVICE: bot
+
+  # finder-v3: read-only chat recording for the streamers of active campaigns (needs chat.enabled in config).
+  chat:
+    <<: *app
+    command: ["cf", "chat"]
+    environment:
+      CLIPFORGE_SERVICE: chat

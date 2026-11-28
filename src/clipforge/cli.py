@@ -67,6 +67,7 @@ TARGETS: dict[str, Target] = {
     "clip relayout": Target("pipeline", "relayout_clips", "feat/reframe"),
     "worker": Target("scheduler.worker", "run_worker", "Phase 1 D (feat/ops)"),
     "bot": Target("review.bot", "run_bot", "Phase 1 D (feat/ops)"),
+    "chat": Target("chat.recorder", "run_chat", "feat/finder-v3"),
     "report weekly": Target("track.reports", "weekly_report", "Phase 1 D (feat/ops)"),
     "report moments": Target("track.moments", "moments_report", "feat/moment-selection"),
     "export-reconcile": Target("track.reconcile", "export_csv", "Phase 1 D (feat/ops)"),
@@ -371,6 +372,12 @@ def bot(ctx: typer.Context) -> None:
     _delegate(ctx, "bot", with_session=False)
 
 
+@app.command("chat")
+def chat(ctx: typer.Context) -> None:
+    """Record chat of the live streamers of active campaigns (read-only, anonymous Twitch IRC)."""
+    _delegate(ctx, "chat", with_session=False)
+
+
 @app.command("run")
 def run(
     ctx: typer.Context,
@@ -442,7 +449,7 @@ def status(ctx: typer.Context) -> None:
     table.add_row("database", str(settings.db_path))
     table.add_row("pipeline", f"[red]paused: {paused}[/red]" if paused else "running")
     table.add_row("spend (month)", f"${mtd:.2f} of ${settings.app.monthly_api_cap_usd:.2f}")
-    for name in ("worker", "bot"):
+    for name in ("worker", "bot", "chat"):
         age = heartbeat.age_s(settings.heartbeat_dir, name)
         table.add_row(f"{name} heartbeat", "never" if age is None else f"{age:.0f}s ago")
     table.add_row("campaigns", _counts(campaigns))
