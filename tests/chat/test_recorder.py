@@ -7,7 +7,6 @@ import asyncio
 import gzip
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -199,7 +198,8 @@ def test_refused_login_stops_with_an_alert(settings: Settings, db: sessionmaker[
 
     rec = Recorder(settings, db, helix=helix, connect=connect, clock=clock)  # type: ignore[arg-type]
     asyncio.run(rec.run())
-    assert rec.stopped and "Login authentication failed" in rec.stopped
+    assert rec.stopped
+    assert "Login authentication failed" in rec.stopped
     with session_scope(db) as s:
         alert = s.scalars(select(EventRow).where(EventRow.entity == "alert", EventRow.to_state == "chat_stopped")).one()
         assert "chat recorder stopped" in alert.detail
