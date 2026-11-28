@@ -14,6 +14,7 @@ from sqlalchemy import text
 from clipforge.db import Base, CampaignRow, make_engine, make_session_factory, session_scope
 from clipforge.db.backup import backup_db
 from clipforge.db.migrate import upgrade
+from clipforge.ingest.models import campaign_row_values
 from tests.support.factories import campaign_in
 
 
@@ -40,9 +41,7 @@ def test_backup_keeps_newest(tmp_path: Path) -> None:
     engine = make_engine(url)
     with session_scope(make_session_factory(engine)) as s:
         c = campaign_in()
-        data = c.model_dump(mode="json")
-        data["platform_marketplace"] = data.pop("marketplace")
-        s.add(CampaignRow(slug=c.slug, **data))
+        s.add(CampaignRow(slug=c.slug, **campaign_row_values(c)))
     engine.dispose()
     out = tmp_path / "backups"
     paths = [backup_db(db, out, keep=2, now=datetime(2026, 11, d, 4, 0, tzinfo=UTC)) for d in (20, 21, 22)]
@@ -260,3 +259,55 @@ def test_0004_adds_layout_columns_and_leaves_approved_clips_alone(tmp_path: Path
     after = {t: [tuple(r)[: len(before[t][0])] for r in con.execute(f"SELECT * FROM {t}")] for t in before}  # noqa: S608
     con.close()
     assert after == before
+
+
+def test_0006_rebuilds_campaigns_for_paused_and_keeps_every_row(tmp_path: Path) -> None:
+    """0006 rebuilds `campaigns` (to allow status 'paused') while sources, candidates and approved clips point at it:
+    every row survives, the children still resolve, and 'paused' is accepted afterwards (nothing else changes)."""
+    db = tmp_path / "old.db"
+    url = f"sqlite:///{db}"
+    upgrade(url, "0005")
+    ts = "'2026-11-27 00:00:00'"
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute(
+        "INSERT INTO campaigns (slug, platform_marketplace, name, url, submission_url, cpm_usd, min_payout_usd,"
+        " min_views_per_post, allowed_platforms, required_tags, disclosure_text, rules_notes, is_political, priority,"
+        " source_urls, content_kind, footage_mode, allow_stream_download, cpm_by_platform, min_payout_by_platform,"
+        " unpaid_viewer_countries, copy_style_notes, stream_channels, layout, auto_propose_vods, status, created_at,"
+        " updated_at) VALUES ('old', 'content_rewards', 'Old', 'https://e/a', 'https://e/a', 1.0, 0, 0,"
+        " '[\"tiktok\"]', '[]', '#ad', '', 0, 0, '[]', 'game', 'supplied', 0, '{}', '{}', '[]', '', '[]', 'auto', 0,"
+        f" 'active', {ts}, {ts})"
+    )
+    con.execute(
+        f"INSERT INTO sources (campaign_id, url, status, created_at) VALUES (1, 'https://e/v.mp4', 'ranked', {ts})"
+    )
+    con.execute(
+        "INSERT INTO candidates (source_id, start_s, end_s, score, standalone, brief_ok, reasons, prompt_version,"
+        " state, hook, hook_history, created_at)"
+        f" VALUES (1, 10, 40, 77, 1, 1, 'old', 'v2', 'rendered', 'h', '[]', {ts})"
+    )
+    con.execute(
+        "INSERT INTO clips (candidate_id, account_set, style_preset, path, duration_s, sha256, state, rendered_at,"
+        f" created_at) VALUES (1, 'gaming-1', 'bold-yellow', '/x.mp4', 30, 'abc', 'approved', {ts}, {ts})"
+    )
+    con.commit()
+    before = {t: con.execute(f"SELECT * FROM {t}").fetchall() for t in ("campaigns", "sources", "clips")}  # noqa: S608
+    con.close()
+
+    upgrade(url)
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys=ON")
+    con.row_factory = sqlite3.Row
+    assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+    camp = con.execute("SELECT * FROM campaigns").fetchone()
+    assert camp["auto_register_vods"] == 0
+    assert camp["rules_json"] == "[]"
+    after = {t: [tuple(r)[: len(before[t][0])] for r in con.execute(f"SELECT * FROM {t}")] for t in before}  # noqa: S608
+    assert after == {t: [tuple(r) for r in rows] for t, rows in before.items()}
+    con.execute("UPDATE campaigns SET status = 'paused' WHERE id = 1")
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute("UPDATE campaigns SET status = 'bogus' WHERE id = 1")
+    with pytest.raises(sqlite3.IntegrityError):  # enforcement is back on for normal connections
+        con.execute(f"INSERT INTO sources (campaign_id, url, status, created_at) VALUES (99, 'x', 'ranked', {ts})")
+    con.close()

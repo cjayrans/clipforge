@@ -55,6 +55,9 @@ class Secrets(BaseSettings):
     # moments-v2: Twitch Helix app credentials, only to look up recent VODs to propose (never to download)
     twitch_client_id: SecretStr | None = None
     twitch_client_secret: SecretStr | None = None
+    # finder-v3: Gemini watches candidate windows (rank/crowd). Use a key on a paid (billing) project: free-tier
+    # prompts are used to improve Google's products, which licensed campaign footage must never be.
+    gemini_api_key: SecretStr | None = None
 
     def secret_values(self) -> list[str]:
         """Non-empty secret strings, for the log redaction filter. Never print the result."""
@@ -112,10 +115,103 @@ class SlotTimes(_Strict):
     sunday: list[time]
 
 
+class AccountFacts(_Strict):
+    """finder-v3: the operator's own numbers for an account set, entered by hand from the platforms' analytics.
+    Campaign audience rules (tier-1 share, engagement, followers) are compared against these; an unknown fact makes
+    such a rule `unclear` (the campaign is skipped and the gap logged), never assumed."""
+
+    tier1_audience_pct: float | None = Field(default=None, ge=0, le=100)
+    engagement_rate_pct: float | None = Field(default=None, ge=0, le=100)
+    followers: dict[Platform, int] = Field(default_factory=dict)
+    as_of: date | None = None
+
+
 class AccountSet(_Strict):
     upload_post_user: str = Field(min_length=1)
     platforms: list[Platform] = Field(min_length=1)
     style_preset: str
+    facts: AccountFacts = Field(default_factory=AccountFacts)
+
+
+class DiscoveryConfig(_Strict):
+    """finder-v3: nightly read of the public Content Rewards discover directory (no login, plain HTTP)."""
+
+    enabled: bool = False
+    directory_urls: list[str] = Field(default_factory=list, description="Public discover pages of the niche.")
+    niche_keywords: list[str] = Field(default_factory=list, description="Lower-case words a niche campaign mentions.")
+    min_rate_per_1k: float = Field(default=0.75, ge=0)
+    min_budget_left_pct: float = Field(default=40.0, ge=0, le=100)
+    max_campaigns_checked: int = Field(default=10, gt=0, le=50, description="Rule extractions per night (spend).")
+    page_delay_s: tuple[float, float] = (3.0, 10.0)
+    run_at: time = time(22, 30)
+    jitter_minutes: int = Field(default=40, ge=0, le=120)
+    account_set: str | None = Field(default=None, description="Account set discovered campaigns post from.")
+    moment_profile: str | None = Field(default=None, description="Profile for discovered stream-clipping campaigns.")
+    rules_model: str = "claude-sonnet-5-5"
+
+    @model_validator(mode="after")
+    def _delay_order(self) -> Self:
+        if not 0 <= self.page_delay_s[0] <= self.page_delay_s[1]:
+            raise ValueError("discovery.page_delay_s must be [low, high] with 0 <= low <= high")
+        return self
+
+
+class CRWebConfig(_Strict):
+    """finder-v3: browser automation on contentrewards.com only (COMPLIANCE invariants 14-15). Off until the
+    selectors have been checked on a logged-in page with the operator (`cf cr inspect`)."""
+
+    enabled: bool = False
+    profile_dir: str = "browser/cr-profile"  # under the data dir
+    selectors_path: str = "config/crweb_selectors.yaml"
+    headless: bool = True
+    delay_s: tuple[float, float] = (4.0, 15.0)
+    nav_timeout_s: float = Field(default=30.0, gt=0, le=120)
+    max_joins_per_night: int = Field(default=1, ge=0, le=1)
+    max_joins_per_week: int = Field(default=3, ge=0, le=3)
+    min_submit_spacing_s: float = Field(default=90.0, ge=30)
+    submit_margin_minutes: int = Field(default=4, ge=1, le=20, description="Stop trying this long before deadline.")
+
+    @model_validator(mode="after")
+    def _delay_order(self) -> Self:
+        if not 1 <= self.delay_s[0] <= self.delay_s[1]:
+            raise ValueError("crweb.delay_s must be [low, high] with 1 <= low <= high")
+        return self
+
+
+class ChatConfig(_Strict):
+    """finder-v3: read-only Twitch chat recording (anonymous IRC over TLS) for the streamers of active campaigns."""
+
+    enabled: bool = False
+    host: str = "irc.chat.twitch.tv"
+    port: int = 6697
+    poll_s: float = Field(default=60.0, ge=15)
+    max_channels: int = Field(default=100, gt=0, le=100)
+    joins_per_10s: int = Field(default=20, gt=0, le=20)
+    vod_wait_hours: float = Field(default=6.0, gt=0, le=48, description="Give up finding the VOD after this.")
+    bot_logins: list[str] = Field(default_factory=list, description="Chat bots excluded from crowd signals.")
+
+
+class GeminiConfig(_Strict):
+    """finder-v3: Gemini watches candidate windows (judge) and skims the whole VOD at low resolution (skim).
+    Names verified against google-genai 3.6.1 and aistudio.google.com/docs on 2026-11-28 (Interactions API)."""
+
+    judge_model: str = "gemini-3.8-flash"
+    skim_model: str = "gemini-3.5-flash-lite"
+    per_vod_cap_usd: float = Field(default=2.0, gt=0)
+    per_night_cap_usd: float = Field(default=4.0, gt=0)
+    thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
+    judge_fps: float = Field(default=1.0, gt=0, le=24)
+    skim_fps: float = Field(default=0.5, gt=0, le=24)
+    judge_resolution: Literal["low", "medium", "high"] = "medium"
+    skim_resolution: Literal["low", "medium", "high"] = "low"
+    judge_height: int = Field(default=480, ge=144, le=1080)
+    skim_height: int = Field(default=240, ge=144, le=720)
+    skim_chunk_s: float = Field(default=1200.0, ge=120, le=3600)
+    skim_overlap_s: float = Field(default=60.0, ge=0, le=300)
+    inline_max_mb: float = Field(default=18.0, gt=0, le=19.5)
+    timeout_s: float = Field(default=180.0, gt=0)
+    max_output_tokens: int = Field(default=4096, ge=512, le=32768)
+    skim_enabled: bool = True
 
 
 class Style(BaseModel):
@@ -233,6 +329,11 @@ class AppConfig(_Strict):
     youtube: YoutubeConfig
     retention: RetentionConfig
     transcribe: TranscribeConfig = Field(default_factory=TranscribeConfig)
+    # finder-v3 (all optional with safe defaults: discovery, browser automation and chat recording start off)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    crweb: CRWebConfig = Field(default_factory=CRWebConfig)
+    chat: ChatConfig = Field(default_factory=ChatConfig)
+    gemini: GeminiConfig = Field(default_factory=GeminiConfig)
 
     @field_validator("timezone")
     @classmethod
@@ -265,7 +366,19 @@ class AppConfig(_Strict):
         for model in (self.models.rank, self.models.copy_, self.models.transcribe):
             if model not in self.prices:
                 raise ValueError(f"no price configured for model {model!r}")
+        if self.discovery.enabled:
+            if self.discovery.rules_model not in self.prices:
+                raise ValueError(f"no price configured for discovery.rules_model {self.discovery.rules_model!r}")
+            if self.discovery.account_set and self.discovery.account_set not in self.account_sets:
+                raise ValueError(f"discovery.account_set {self.discovery.account_set!r} is not an account set")
+        if self.gemini.per_vod_cap_usd > self.gemini.per_night_cap_usd:
+            raise ValueError("gemini.per_vod_cap_usd must not exceed gemini.per_night_cap_usd")
         return self
+
+    def gemini_priced(self) -> bool:
+        """Both Gemini models have a price (the crowd finder refuses to spend without one)."""
+        prices = [self.prices.get(m) for m in (self.gemini.judge_model, self.gemini.skim_model)]
+        return all(p is not None and p.input_per_mtok is not None and p.output_per_mtok is not None for p in prices)
 
     @cached_property
     def tz(self) -> ZoneInfo:

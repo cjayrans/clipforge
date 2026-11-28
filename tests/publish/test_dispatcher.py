@@ -293,14 +293,14 @@ def test_political_campaign_never_goes_to_tiktok(factory: Factory, session: Sess
     clip = approved_clip(factory, session, is_political=True, allowed_platforms=["tiktok", "instagram", "youtube", "x"])
     arm(factory)
     dispatch_due_slots(session, settings, FIRST_SLOT)
-    assert [p.platform for p in posts(session, clip)] == [Platform.INSTAGRAM]
+    assert {p.platform for p in posts(session, clip)} == {Platform.INSTAGRAM, Platform.YOUTUBE}
 
 
 def test_platform_outside_the_account_set_is_not_used(factory: Factory, session: Session, settings: Settings) -> None:
     clip = approved_clip(factory, session, allowed_platforms=["tiktok", "instagram", "youtube", "x"])
     arm(factory)
-    dispatch_due_slots(session, settings, FIRST_SLOT)  # account gaming-1 only enables tiktok and instagram
-    assert {p.platform for p in posts(session, clip)} == {Platform.TIKTOK, Platform.INSTAGRAM}
+    dispatch_due_slots(session, settings, FIRST_SLOT)  # account gaming-1 enables tiktok, instagram and youtube, not x
+    assert {p.platform for p in posts(session, clip)} == {Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE}
 
 
 def test_same_file_never_posted_twice_to_a_platform(factory: Factory, session: Session, settings: Settings) -> None:

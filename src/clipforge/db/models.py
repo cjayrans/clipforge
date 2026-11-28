@@ -171,6 +171,13 @@ class CampaignRow(Base):
     auto_propose_vods: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     recent_vod_days: Mapped[int | None] = mapped_column(Integer)
     facecam_box: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # finder-v3 (migration 0006): auto-register ended streams' VODs (still through invariant 1), the brief's clip length
+    # bounds, every rule read from the brief with its verdict, and the page they were read from.
+    auto_register_vods: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    min_clip_s: Mapped[float | None] = mapped_column(Float)
+    max_clip_s: Mapped[float | None] = mapped_column(Float)
+    rules_json: Mapped[list[Any]] = mapped_column(JSON, default=list, server_default="[]")
+    source_page_url: Mapped[str | None] = mapped_column(Text)
     status: Mapped[CampaignStatus] = mapped_column(
         _enum(CampaignStatus, "campaign_status"), default=CampaignStatus.ACTIVE
     )
@@ -275,6 +282,12 @@ class CandidateRow(Base):
     found_by: Mapped[str | None] = mapped_column(String(16), index=True)
     content_confidence: Mapped[float | None] = mapped_column(Float)
     vision_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # finder-v3 (migration 0006): crowd score (viewer clips + chat), watched score (Gemini), the crowd evidence and
+    # Gemini's verdict, for calibrating the profile blend.
+    crowd_score: Mapped[float | None] = mapped_column(Float)
+    watched_score: Mapped[float | None] = mapped_column(Float)
+    crowd_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    gemini_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     @validates("state")
@@ -452,3 +465,94 @@ class FlagRow(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+# --------------------------------------------------------------------------------------------------
+# finder-v3 (migration 0006): discovery, rule gaps, browser actions, chat recordings
+# --------------------------------------------------------------------------------------------------
+
+
+class DiscoveredCampaignRow(Base):
+    """A campaign seen on the public Content Rewards discover directory. One row per campaign page; `decision`
+    says what the nightly discovery did with it (filtered / skipped / join_button / joined / paused / registered)."""
+
+    __tablename__ = "discovered_campaigns"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(Text, unique=True)
+    title: Mapped[str] = mapped_column(Text)
+    org: Mapped[str] = mapped_column(Text, default="")
+    hosted_on: Mapped[str] = mapped_column(String(16))
+    rate_usd: Mapped[float | None] = mapped_column(Float)
+    budget_paid_usd: Mapped[float | None] = mapped_column(Float)
+    budget_total_usd: Mapped[float | None] = mapped_column(Float)
+    participants: Mapped[int | None] = mapped_column(Integer)
+    platforms: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    rules_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    decision: Mapped[str] = mapped_column(String(16), default="seen")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    campaign_id: Mapped[int | None] = mapped_column(ForeignKey("campaigns.id"))
+    message_id: Mapped[int | None] = mapped_column(Integer)
+    first_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+    checked_on: Mapped[date | None] = mapped_column(Date)
+
+
+class RuleGapRow(Base):
+    """A campaign rule we could not support (or could not read clearly), for the weekly enhancement report.
+    One row per campaign, stage and rule (`rule_key` = hash of the normalised text); a re-sighting refreshes the
+    money columns and `last_seen_at`."""
+
+    __tablename__ = "rule_gaps"
+    __table_args__ = (UniqueConstraint("campaign_url", "stage", "rule_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
+    campaign_name: Mapped[str] = mapped_column(Text)
+    campaign_url: Mapped[str] = mapped_column(Text)
+    campaign_id: Mapped[int | None] = mapped_column(ForeignKey("campaigns.id"))
+    rate_usd: Mapped[float | None] = mapped_column(Float)
+    budget_remaining_usd: Mapped[float | None] = mapped_column(Float)
+    rule_key: Mapped[str] = mapped_column(String(64))
+    rule_text: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(32), index=True)
+    verdict: Mapped[str] = mapped_column(String(16))  # unsupported | unclear | rejected
+    why: Mapped[str] = mapped_column(Text, default="")
+    stage: Mapped[str] = mapped_column(String(16))  # pre_join | post_join | clip_rejection
+    enhancement: Mapped[str] = mapped_column(Text, default="")
+
+
+class CRActionRow(Base):
+    """Every browser action on Content Rewards (join / submit / read), for the pace limits (invariant 15)."""
+
+    __tablename__ = "cr_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # join | submit | read
+    url: Mapped[str] = mapped_column(Text)
+    post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id"))
+    outcome: Mapped[str] = mapped_column(String(16))  # ok | failed | halted
+    detail: Mapped[str] = mapped_column(Text, default="")
+
+
+class ChatStreamRow(Base):
+    """One recorded live stream's chat (read-only). Messages are in `path` (gzip JSONL); `gaps_json` lists the
+    spans with no recording (reconnects, host sleep). `source_id` is the VOD source it was linked to."""
+
+    __tablename__ = "chat_streams"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    login: Mapped[str] = mapped_column(String(32), index=True)
+    broadcaster_id: Mapped[str] = mapped_column(String(32))
+    stream_id: Mapped[str] = mapped_column(String(32), unique=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column()
+    ended_at: Mapped[datetime | None] = mapped_column()
+    path: Mapped[str] = mapped_column(Text)
+    messages: Mapped[int] = mapped_column(Integer, default=0)
+    gaps_json: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    vod_id: Mapped[str | None] = mapped_column(String(32))
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("sources.id"))
+    linked_at: Mapped[datetime | None] = mapped_column()

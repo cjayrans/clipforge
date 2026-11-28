@@ -12,6 +12,11 @@ Months are calendar months in the operator's timezone (`AppConfig.timezone`).
 Per-source guard (moments-v2): while the pipeline works on one source it wraps the work in `for_source(id, stage)`.
 Every cost row recorded inside is tagged with that source and stage, and `guard()` also raises
 `SourceSpendCapReached` once that source has cost `per_source_cap_usd`. That error stops the source, not the run.
+
+Gemini caps (finder-v3, COMPLIANCE #17): before every Gemini call `gemini_guard()` adds the call's estimated cost to
+what Gemini has already cost for this VOD (`gemini.per_vod_cap_usd`) and tonight (`gemini.per_night_cap_usd`, the
+operator-timezone calendar day) and raises `GeminiCapReached` if either would be passed. It stops Gemini work only
+(the source keeps what was already judged); the month is not paused.
 """
 
 from __future__ import annotations
@@ -62,8 +67,25 @@ class SourceSpendCapReached(RuntimeError):
         super().__init__(f"source {source_id} has cost ${spent_usd:.2f}, at its cap ${cap_usd:.2f}")
 
 
+class GeminiCapReached(RuntimeError):
+    """A Gemini call would pass the per-VOD or per-night Gemini cap. Stops Gemini work (scope vod: this source;
+    scope night: every source until tomorrow); never pauses the month."""
+
+    def __init__(self, scope: str, spent_usd: float, estimate_usd: float, cap_usd: float) -> None:
+        self.scope = scope
+        self.spent_usd = spent_usd
+        self.estimate_usd = estimate_usd
+        self.cap_usd = cap_usd
+        super().__init__(
+            f"Gemini {scope} cap: ${spent_usd:.2f} spent + ${estimate_usd:.3f} for this call would pass ${cap_usd:.2f}"
+        )
+
+
 class UnknownPrice(KeyError):
     pass
+
+
+GEMINI_SERVICE = "gemini"
 
 
 @dataclass(frozen=True)
@@ -206,6 +228,37 @@ def guard(session: Session, app: AppConfig, *, now: datetime | None = None) -> f
         if spent >= app.per_source_cap_usd:
             raise SourceSpendCapReached(attribution.source_id, spent, app.per_source_cap_usd)
     return mtd
+
+
+def day_start_utc(now: datetime, tz: ZoneInfo) -> datetime:
+    local = now.astimezone(tz)
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+
+
+def gemini_spend(session: Session, *, source_id: int | None = None, since: datetime | None = None) -> float:
+    """USD recorded for Gemini, for one source and/or since a time."""
+    query = select(func.coalesce(func.sum(CostRow.usd), 0.0)).where(CostRow.service == GEMINI_SERVICE)
+    if source_id is not None:
+        query = query.where(CostRow.source_id == source_id)
+    if since is not None:
+        query = query.where(CostRow.at >= since)
+    return float(session.scalar(query) or 0.0)
+
+
+def gemini_guard(session: Session, app: AppConfig, *, estimate_usd: float, now: datetime | None = None) -> float:
+    """Before a Gemini call: the usual `guard()` (month cap, pause, per-source cap), then the Gemini caps with this
+    call's estimated cost added (COMPLIANCE #17). Returns tonight's Gemini spend so far."""
+    now = now or utcnow()
+    guard(session, app, now=now)
+    night = gemini_spend(session, since=day_start_utc(now, app.tz))
+    if night + estimate_usd > app.gemini.per_night_cap_usd:
+        raise GeminiCapReached("night", night, estimate_usd, app.gemini.per_night_cap_usd)
+    attribution = _CURRENT.get()
+    if attribution is not None:
+        vod = gemini_spend(session, source_id=attribution.source_id)
+        if vod + estimate_usd > app.gemini.per_vod_cap_usd:
+            raise GeminiCapReached("vod", vod, estimate_usd, app.gemini.per_vod_cap_usd)
+    return night
 
 
 def pause(session: Session, reason: str, *, actor: Actor = "system") -> None:

@@ -34,6 +34,9 @@ class CampaignStatus(StrEnum):
     ACTIVE = "active"
     DRAINED = "drained"
     ENDED = "ended"
+    # finder-v3: a campaign whose brief has a rule we cannot support (or cannot read clearly). Nothing is downloaded,
+    # ranked, rendered or published for it, exactly like drained; the operator (or a later release) re-activates it.
+    PAUSED = "paused"
 
 
 class SourceStatus(StrEnum):
@@ -224,6 +227,65 @@ class FacecamBoxPct(BaseModel):
         return self
 
 
+# --------------------------------------------------------------------------------------------------
+# finder-v3: campaign rules (discovery, rule check, rule-gap log)
+# --------------------------------------------------------------------------------------------------
+
+
+class RuleCategory(StrEnum):
+    CAPTION_TAGS = "caption_tags"
+    REQUIRED_OVERLAY = "required_overlay"
+    DISCLOSURE = "disclosure"
+    PLATFORMS = "platforms"
+    FOOTAGE_SOURCE = "footage_source"
+    RECENCY_WINDOW = "recency_window"
+    CLIP_LENGTH = "clip_length"
+    ACCOUNT_REQUIREMENTS = "account_requirements"
+    BANNED_CONTENT = "banned_content"
+    POSTING_LIMITS = "posting_limits"
+    AUDIO_REQUIREMENTS = "audio_requirements"
+    SUBMISSION_TIMING = "submission_timing"
+    OTHER = "other"
+
+
+class RuleVerdict(StrEnum):
+    SUPPORTED = "supported"
+    UNSUPPORTED = "unsupported"
+    UNCLEAR = "unclear"
+
+
+class CampaignRule(BaseModel):
+    """One rule read from a campaign page, with the verdict the code (not the model) gave it.
+
+    `text` is a verbatim quote of the page; `capability` names the pipeline capability that enforces it (see
+    discover/capabilities.py), `params` its values (tags, seconds, channels...). `why` says why it is not supported.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=1000)
+    category: RuleCategory
+    capability: str | None = Field(default=None, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    verdict: RuleVerdict
+    why: str = Field(default="", max_length=400)
+    enhancement: str = Field(default="", max_length=300)
+
+
+HostedOn = Literal["contentrewards", "whop", "other"]
+
+
+def hosted_on(url: str) -> HostedOn:
+    """Where a campaign page lives. Browser automation is only ever allowed on contentrewards.com (Whop's terms ban
+    automated access, COMPLIANCE.md invariant 14)."""
+    host = (re.sub(r"^[a-z]+://", "", url.strip().lower()).split("/", 1)[0]).split(":", 1)[0]
+    if host == "contentrewards.com" or host.endswith(".contentrewards.com"):
+        return "contentrewards"
+    if host == "whop.com" or host.endswith(".whop.com"):
+        return "whop"
+    return "other"
+
+
 class CampaignIn(BaseModel):
     """What the operator registers from a campaign brief (Claude chat produces this JSON)."""
 
@@ -290,6 +352,32 @@ class CampaignIn(BaseModel):
     facecam_box: FacecamBoxPct | None = Field(
         default=None, description="Manual facecam box (percent of the source frame); skips facecam detection."
     )
+    # Added for finder-v3 (all optional, so older entries stay valid). `auto_register_vods`: when the chat recorder
+    # sees a stream of `stream_channels` end, its archive VOD is registered as a source by itself (still through
+    # compliance.assert_registered_source, invariant 1). Set only from a rule that allows recent stream VODs.
+    auto_register_vods: bool = False
+    min_clip_s: float | None = Field(default=None, ge=10, le=90, description="Shortest clip the brief allows.")
+    max_clip_s: float | None = Field(default=None, ge=10, le=90, description="Longest clip the brief allows.")
+    rules: list[CampaignRule] = Field(
+        default_factory=list, description="Every rule read from the brief, with its verdict (discovery fills this)."
+    )
+    source_page_url: HttpUrl | None = Field(default=None, description="The page the rules were read from.")
+
+    @property
+    def hosted_on(self) -> HostedOn:
+        return hosted_on(str(self.url))
+
+    @model_validator(mode="after")
+    def _clip_length_order(self) -> CampaignIn:
+        if self.min_clip_s is not None and self.max_clip_s is not None and self.min_clip_s > self.max_clip_s:
+            raise ValueError("min_clip_s is longer than max_clip_s")
+        return self
+
+    @model_validator(mode="after")
+    def _auto_vods_need_channels(self) -> CampaignIn:
+        if self.auto_register_vods and not (self.allow_stream_download and self.stream_channels):
+            raise ValueError("auto_register_vods needs allow_stream_download and stream_channels")
+        return self
 
     @model_validator(mode="after")
     def _layout_fits_content(self) -> CampaignIn:
@@ -466,7 +554,8 @@ class GateResult(BaseModel):
     detail: str = ""
 
 
-FoundBy = Literal["content", "signals", "both"]
+# finder-v3 adds the crowd-first finders: Twitch viewer clips, our chat recording, both (crowd), the Gemini skim.
+FoundBy = Literal["content", "signals", "both", "crowd_clips", "chat", "crowd", "skim"]
 
 
 class MomentScore(BaseModel):
@@ -491,6 +580,12 @@ class MomentScore(BaseModel):
     found_by: FoundBy | None = None
     content_confidence: float | None = Field(default=None, ge=0, le=1)
     vision: dict[str, Any] | None = None
+    # finder-v3: crowd score (viewer clips + chat spikes, 0-100), watched score (Gemini rubric, 0-100), the crowd
+    # evidence in words, and Gemini's verdict. `weighted` is then the profile blend of the two.
+    crowd_score: float | None = Field(default=None, ge=0, le=100)
+    watched_score: float | None = Field(default=None, ge=0, le=100)
+    crowd_evidence: str = Field(default="", max_length=600)
+    gemini: dict[str, Any] | None = None
 
     @field_validator("scores")
     @classmethod
