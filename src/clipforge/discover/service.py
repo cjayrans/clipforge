@@ -1,0 +1,290 @@
+"""Nightly campaign discovery (worker job `campaign_discovery`, and `cf discover run [--dry-run]`).
+
+1. Read the public directory pages (`discovery.directory_urls`) and screen each card: niche, per-view campaign, no
+   application, a platform we post to, rate and budget-left thresholds (`discover/filter.py`).
+2. For at most `discovery.max_campaigns_checked` new or changed campaigns: read the campaign page, extract every
+   visible rule (Sonnet, `discover/rules.py`), decide each verdict in code (`discover/verdict.py`), and check that it
+   is stream clipping, accepting clips and well paid on our platforms.
+3. A campaign with any unsupported or unclear rule is skipped and its rules go to the rule-gap log (stage pre_join).
+   One where every visible rule is supported is joined: on contentrewards.com by the paced browser when
+   `crweb.enabled` (crweb/join.py re-checks the full brief after joining), otherwise with a Telegram Join button and
+   the operator pastes the brief (`/brief <id>`).
+
+A dry run reads the same pages and runs the same checks (Sonnet spend is real and recorded), but writes no discovery
+rows or gaps, joins nothing and sends nothing; it returns the report.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from clipforge.config import Settings
+from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
+from clipforge.discover import gaps
+from clipforge.discover.directory import Detail, DirectoryClient, DirectoryError, Listing, parse_detail, parse_directory
+from clipforge.discover.filter import best_rate, screen_detail, screen_listing
+from clipforge.discover.rules import Extraction, RulesError, extract_rules
+from clipforge.discover.verdict import JudgeContext, blocking, judge_all
+from clipforge.rank.claude_client import ClaudeClient
+from clipforge.rank.profile import ProfileError, load_profile
+from clipforge.review import alerts
+from clipforge.schemas import CampaignRule, Platform
+
+log = logging.getLogger(__name__)
+
+RECHECK_DAYS = 7
+
+Joiner = Callable[[Detail, list[CampaignRule], Extraction], str]  # returns the decision
+
+
+@dataclass
+class Checked:
+    listing: Listing
+    decision: str  # filtered | known | skipped | would_join | joined | paused | join_button | error
+    reasons: list[str] = field(default_factory=list)
+    rules: list[CampaignRule] = field(default_factory=list)
+    kind: str = ""
+    rate: float | None = None
+
+
+@dataclass
+class DiscoveryReport:
+    started_at: datetime
+    dry_run: bool
+    listings: int = 0
+    items: list[Checked] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def by(self, *decisions: str) -> list[Checked]:
+        return [c for c in self.items if c.decision in decisions]
+
+    def summary(self) -> str:
+        joined = self.by("joined", "join_button", "would_join")
+        return (
+            f"Discovery: {self.listings} campaigns listed, {len(self.by('skipped')) + len(joined)} checked, "
+            f"{len(self.by('skipped'))} skipped for rules, "
+            f"{len(joined)} {'would be joined' if self.dry_run else 'to join'}"
+            + (f"; {len(self.errors)} error(s)" if self.errors else "")
+        )
+
+    def markdown(self) -> str:
+        lines = [
+            f"# Discovery {'dry run ' if self.dry_run else ''}{self.started_at:%Y-%m-%d %H:%M} UTC",
+            "",
+            self.summary(),
+            "",
+        ]
+        for c in self.items:
+            if c.decision in ("filtered", "known"):
+                continue
+            rate = f"${c.rate:.2f}/1K" if c.rate is not None else "rate ?"
+            left = c.listing.budget_left_pct
+            lines += [
+                f"## {c.listing.title}",
+                "",
+                f"{c.listing.url} · {rate} · {left or 0:.0f}% budget left · {c.listing.creators or 0} creators · "
+                f"{c.kind or '?'} · **{c.decision.replace('_', ' ')}**",
+                "",
+            ]
+            if c.reasons:
+                lines += [f"- {r}" for r in c.reasons] + [""]
+            if c.rules:
+                lines += ["| verdict | category | capability | rule | why |", "|---|---|---|---|---|"]
+                for r in c.rules:
+                    text = r.text.replace("|", "/").replace("\n", " ")[:160]
+                    why = r.why.replace("|", "/")
+                    lines.append(f"| {r.verdict.value} | {r.category.value} | {r.capability or '-'} | {text} | {why} |")
+                lines.append("")
+        filtered = self.by("filtered")
+        if filtered:
+            lines += ["## Filtered before the rule check", ""]
+            lines += [f"- {c.listing.title}: {'; '.join(c.reasons)}" for c in filtered]
+        if self.errors:
+            lines += ["", "## Errors", ""] + [f"- {e}" for e in self.errors]
+        return "\n".join(lines) + "\n"
+
+
+def judge_context(settings: Settings, detail: Detail) -> JudgeContext:
+    app = settings.app
+    acct = app.account_sets[app.discovery.account_set or next(iter(app.account_sets))]
+    lo, hi = 12.0, 45.0
+    if app.discovery.moment_profile:
+        try:
+            w = load_profile(app.discovery.moment_profile).window
+            lo, hi = w.min_s, w.max_s
+        except ProfileError:
+            pass
+    per_evening = max(len(app.slots.weekdays), len(app.slots.saturday), len(app.slots.sunday))
+    return JudgeContext(
+        page_text=detail.page_text,
+        our_platforms=list(acct.platforms),
+        facts=acct.facts,
+        min_clip_s=lo,
+        max_clip_s=hi,
+        submit_minutes=app.submission_window_minutes,
+        posts_per_evening=per_evening,
+    )
+
+
+def page_for_model(detail: Detail) -> str:
+    lst = detail.listing
+    pays = "; ".join(
+        f"{p.platform}: ${p.rate_per_1k:.2f} per 1K views, "
+        f"min ${p.min_payout_usd or 0:.2f}, max ${p.max_payout_usd or 0:.2f}"
+        for p in detail.payouts
+    )
+    return (
+        f"Title: {lst.title}\nOrganization: {lst.org}\nPlatforms: {', '.join(lst.platforms)}\nPayouts: {pays}\n"
+        f"Content types: {', '.join(detail.content_types) or 'unknown'}\nStatus: {detail.status}\n\n"
+        f"Description:\n{lst.description}\n\nPage text:\n{detail.visible_text}"
+    )
+
+
+def _known(session: Session, url: str) -> bool:
+    return (
+        session.scalars(
+            select(CampaignRow.id).where(or_(CampaignRow.url == url, CampaignRow.source_page_url == url))
+        ).first()
+        is not None
+    )
+
+
+def _prior(session: Session, url: str) -> DiscoveredCampaignRow | None:
+    return session.scalars(select(DiscoveredCampaignRow).where(DiscoveredCampaignRow.url == url)).first()
+
+
+def run_discovery(
+    settings: Settings,
+    factory: sessionmaker[Session],
+    *,
+    dry_run: bool = False,
+    directory: DirectoryClient | None = None,
+    claude: ClaudeClient | None = None,
+    joiner: Joiner | None = None,
+    now: datetime | None = None,
+) -> DiscoveryReport:
+    app = settings.app
+    cfg = app.discovery
+    now = now or utcnow()
+    report = DiscoveryReport(started_at=now, dry_run=dry_run)
+    if not cfg.directory_urls:
+        report.errors.append("discovery.directory_urls is empty")
+        return report
+    directory = directory or DirectoryClient(delay_s=cfg.page_delay_s)
+    acct = app.account_sets[cfg.account_set or next(iter(app.account_sets))]
+    ours: list[Platform] = list(acct.platforms)
+    listings: dict[str, Listing] = {}
+    for url in cfg.directory_urls:
+        try:
+            for lst in parse_directory(directory.get(url)):
+                listings.setdefault(lst.url, lst)
+        except (DirectoryError, Exception) as exc:  # noqa: BLE001 - one bad page never stops the others
+            report.errors.append(f"{url}: {type(exc).__name__}: {exc}"[:300])
+    report.listings = len(listings)
+    checks = 0
+    for lst in listings.values():
+        screen = screen_listing(lst, cfg, ours)
+        with session_scope(factory) as s:
+            known = _known(s, lst.url)
+            prior = _prior(s, lst.url)
+        if known:
+            report.items.append(Checked(lst, "known", ["already registered"]))
+            continue
+        if not screen.ok:
+            report.items.append(Checked(lst, "filtered", screen.reasons, rate=lst.rate_per_1k))
+            if not dry_run:
+                _store(factory, lst, "filtered", "; ".join(screen.reasons), now=now)
+            continue
+        if checks >= cfg.max_campaigns_checked:
+            report.items.append(Checked(lst, "filtered", ["over tonight's rule-check limit"], rate=lst.rate_per_1k))
+            continue
+        try:
+            detail = parse_detail(directory.get(lst.url), lst)
+        except Exception as exc:  # noqa: BLE001
+            report.errors.append(f"{lst.url}: {type(exc).__name__}: {exc}"[:300])
+            report.items.append(Checked(lst, "error", [str(exc)[:200]]))
+            continue
+        if (
+            prior is not None
+            and prior.page_hash == detail.page_hash
+            and prior.checked_on is not None
+            and prior.checked_on >= (now - timedelta(days=RECHECK_DAYS)).date()
+            and prior.decision in ("skipped",)
+        ):
+            report.items.append(Checked(lst, "skipped", ["unchanged since the last check: " + prior.reason[:200]]))
+            continue
+        checks += 1
+        try:
+            claude = claude or ClaudeClient.from_settings(settings, factory)
+            extraction = extract_rules(claude, page_for_model(detail), model=cfg.rules_model)
+        except RulesError as exc:
+            report.errors.append(f"{lst.url}: {exc}"[:300])
+            report.items.append(Checked(lst, "error", [str(exc)[:200]]))
+            continue
+        rules = judge_all(extraction.rules, judge_context(settings, detail))
+        rate = best_rate(detail, ours)
+        reasons = screen_detail(detail, cfg, ours, extraction.kind).reasons
+        blocked = blocking(rules)
+        reasons += [f"{r.verdict.value}: {r.text[:100]} ({r.why})" for r in blocked]
+        if not rules:
+            reasons.append("no rules could be read from the page")
+        decision = "skipped" if reasons else "would_join"
+        item = Checked(lst, decision, reasons, rules, extraction.kind, rate)
+        report.items.append(item)
+        if dry_run:
+            continue
+        with session_scope(factory) as s:
+            if blocked:
+                gaps.log_gaps(
+                    s, blocked, stage="pre_join", campaign_name=lst.title, campaign_url=lst.url, rate_usd=rate,
+                    budget_remaining_usd=lst.budget_left_usd, now=now,
+                )  # fmt: skip
+        if decision == "would_join":
+            if lst.hosted_on == "contentrewards" and app.crweb.enabled and joiner is not None:
+                item.decision = joiner(detail, rules, extraction)
+            else:
+                item.decision = "join_button"
+        _store(factory, lst, item.decision, "; ".join(reasons)[:2000], rules=rules, detail=detail, now=now)
+    if not dry_run:
+        with session_scope(factory) as s:
+            alerts.raise_alert(s, alerts.DISCOVERY, "discovery", report.summary())
+    return report
+
+
+def _store(
+    factory: sessionmaker[Session],
+    lst: Listing,
+    decision: str,
+    reason: str,
+    *,
+    rules: list[CampaignRule] | None = None,
+    detail: Detail | None = None,
+    now: datetime,
+) -> None:
+    with session_scope(factory) as s:
+        row = _prior(s, lst.url)
+        if row is None:
+            row = DiscoveredCampaignRow(url=lst.url, title=lst.title, hosted_on=lst.hosted_on, first_seen_at=now)
+            s.add(row)
+        row.title = lst.title[:200]
+        row.org = lst.org
+        row.rate_usd = lst.rate_per_1k
+        row.budget_paid_usd = lst.budget_spent_usd
+        row.budget_total_usd = lst.budget_total_usd
+        row.participants = lst.creators
+        row.platforms = list(lst.platforms)
+        row.last_seen_at = now
+        if row.decision not in ("joined", "registered") or decision in ("paused",):
+            row.decision = decision
+        row.reason = reason
+        if rules is not None:
+            row.rules_json = [r.model_dump(mode="json") for r in rules]
+            row.checked_on = now.date() if isinstance(now, datetime) else date.today()
+        if detail is not None:
+            row.page_hash = detail.page_hash

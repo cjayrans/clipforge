@@ -47,6 +47,7 @@ so a file the database still points at is never overwritten.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 import time
@@ -160,6 +161,10 @@ RenderFn = Callable[[ClipRequest], RenderManifest]
 MomentSignalsFn = Callable[[Path, SignalRules], MediaSignals]
 
 
+LAST_NIGHT_FLAG = "last_night_campaigns"
+NO_NEW_FOOTAGE_TEXT = "No new footage tonight"
+
+
 @dataclass
 class PipelineDeps:
     """Everything external the pipeline touches, so tests can replace it. Defaults are the real implementations."""
@@ -207,6 +212,8 @@ class RunReport:
     expired_stale: int = 0
     purged: int = 0
     stopped_early: bool = False
+    no_new_footage: bool = False  # finder-v3: nothing to download, rank or render; nothing was spent
+    campaigns_processed: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     source_stats: list[str] = field(default_factory=list)  # per source: download size, disk, stage times
 
@@ -602,14 +609,22 @@ class Pipeline:
         self._isolated("inbox", "scan", self._scan_inbox)
         self._isolated("sweep", "campaigns", self._sweep_inactive)
         self._isolated("sweep", "stranded", self._recover_stranded)
+        queue = self._work_queue()
+        if not queue and not self._pending_candidates():
+            # finder-v3: a night with no new footage sends one line and makes no paid call at all.
+            self.report.no_new_footage = True
+            self._isolated("purge", "done sources", self._purge_done)
+            self._finish()
+            return self.report
         try:
             night_started = watchdog.CLOCK.now()
-            for source_id in self._work_queue():  # Phase A: rank every source of the night first
+            for source_id in queue:  # Phase A: rank every source of the night first
                 if watchdog.CLOCK.now() - night_started >= NIGHT_RANK_BUDGET_S:
                     self._problem(f"ranking budget of {NIGHT_RANK_BUDGET_S / 60:.0f} min used; source {source_id} "
                                   "waits for the next night")  # fmt: skip
                     break
                 self.report.sources_seen += 1
+                self._note_campaign(source_id)
                 self._process_source(source_id)
             self._isolated("sweep", "stale candidates", self._expire_stale)
             self._render_pending()  # Phase B: the best candidates across sources
@@ -648,7 +663,11 @@ class Pipeline:
         summary = self.report.summary()
         with session_scope(self.factory) as s:
             record_event(s, "pipeline", "nightly", None, "done", detail=summary[:2000])
-            if self.report.ready == 0 and self.report.paused is None:
+            if self.report.campaigns_processed:
+                set_flag(s, LAST_NIGHT_FLAG, json.dumps(sorted(set(self.report.campaigns_processed))))
+            if self.report.no_new_footage:
+                alerts.raise_alert(s, alerts.NO_NEW_FOOTAGE, "nightly", NO_NEW_FOOTAGE_TEXT)
+            elif self.report.ready == 0 and self.report.paused is None:
                 why = "; ".join(self.report.problems[:5]) or "no unprocessed sources on active campaigns"
                 alerts.raise_alert(s, alerts.PIPELINE_EMPTY, "nightly", f"Nightly run produced no clips: {why}")
         log.info("%s", summary)
@@ -679,18 +698,26 @@ class Pipeline:
             self.report.recovered += 1
 
     def _work_queue(self) -> list[int]:
+        """Sources to work on tonight: active campaigns only. finder-v3: campaigns processed last night go last, so
+        each night prefers a different campaign; then campaign priority, then the oldest source."""
         with session_scope(self.factory) as s:
             rows = s.execute(
-                select(SourceRow.id)
+                select(SourceRow.id, SourceRow.campaign_id, CampaignRow.priority)
                 .join(CampaignRow, CampaignRow.id == SourceRow.campaign_id)
                 .where(
                     CampaignRow.status == CampaignStatus.ACTIVE,
                     SourceRow.status.in_([SourceStatus.REGISTERED, SourceStatus.DOWNLOADED, SourceStatus.TRANSCRIBED]),
                 )
-                .order_by(CampaignRow.priority.desc(), SourceRow.id)
-                .limit(self.app.pipeline.max_sources_per_night)
             ).all()
-        return [r[0] for r in rows]
+            last = set(json.loads(get_flag(s, LAST_NIGHT_FLAG) or "[]"))
+        ordered = sorted(rows, key=lambda r: (r.campaign_id in last, -r.priority, r.id))
+        return [r.id for r in ordered[: self.app.pipeline.max_sources_per_night]]
+
+    def _note_campaign(self, source_id: int) -> None:
+        with session_scope(self.factory) as s:
+            src = s.get(SourceRow, source_id)
+            if src is not None:
+                self.report.campaigns_processed.append(src.campaign_id)
 
     def _source_status(self, source_id: int) -> SourceStatus:
         with session_scope(self.factory) as s:

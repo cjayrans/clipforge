@@ -168,6 +168,76 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
     run_once(ctx.settings)
 
 
+# --------------------------------------------------------------------------------------------------
+# finder-v3
+# --------------------------------------------------------------------------------------------------
+
+CHAT_STALE_S = 10 * 60
+
+
+def job_campaign_discovery(ctx: WorkerContext) -> None:
+    """Nightly: read the public directory, check rules, log gaps; join (paced, contentrewards.com) or send a Join
+    button. Off unless `discovery.enabled`."""
+    if not ctx.settings.app.discovery.enabled:
+        return
+    from clipforge.crweb.ops import make_joiner
+    from clipforge.discover.service import run_discovery
+
+    joiner = make_joiner(ctx.settings, ctx.factory) if ctx.settings.app.crweb.enabled else None
+    report = run_discovery(ctx.settings, ctx.factory, joiner=joiner, now=ctx.clock())
+    log.info("%s", report.summary())
+
+
+def job_cr_submit(ctx: WorkerContext) -> None:
+    """Every 60 s: submit one live post to its contentrewards.com campaign (off unless crweb is enabled)."""
+    if not ctx.settings.app.crweb.enabled:
+        return
+    from clipforge.crweb.browser import Browser
+    from clipforge.crweb.submit import submit_due
+
+    submit_due(ctx.settings, ctx.factory, browser=Browser(ctx.settings, ctx.factory), now=ctx.clock())
+
+
+def job_cr_rejections(ctx: WorkerContext) -> None:
+    """Weekly: read rejection reasons of our submissions into the rule-gap log."""
+    if not ctx.settings.app.crweb.enabled:
+        return
+    from clipforge.crweb.browser import Browser
+    from clipforge.crweb.status import read_rejections
+
+    read_rejections(ctx.settings, ctx.factory, browser=Browser(ctx.settings, ctx.factory), now=ctx.clock())
+
+
+def job_chat_watch(ctx: WorkerContext) -> None:
+    """Every 5 min: alert (once an hour) when chat recording is on but the recorder's heartbeat is stale."""
+    if not ctx.settings.app.chat.enabled:
+        return
+    age = heartbeat.age_s(ctx.settings.heartbeat_dir, "chat")
+    if age is not None and age < CHAT_STALE_S:
+        return
+    now = ctx.clock()
+    with session_scope(ctx.factory) as session:
+        key = "chat_watch_alert"
+        last = get_flag(session, key)
+        if last is not None and now - datetime.fromisoformat(last) < timedelta(hours=1):
+            return
+        set_flag(session, key, now.isoformat())
+        what = "has never run" if age is None else f"last beat {age / 60:.0f} min ago"
+        alerts.raise_alert(
+            session, alerts.CHAT_STOPPED, "chat",
+            f"Chat recorder {what}: live streams are not being recorded (is the chat service up and the Mac awake?)",
+        )  # fmt: skip
+
+
+def job_weekly_gaps(ctx: WorkerContext) -> None:
+    """Sunday 09:00: the rule-gap report to docs/reports/ and the top 5 to Telegram."""
+    from clipforge.track.gaps_report import weekly_gap_report
+
+    with session_scope(ctx.factory) as session:
+        _, digest = weekly_gap_report(session, ctx.settings, now=ctx.clock())
+    _send_report(ctx, digest)
+
+
 def _send_report(ctx: WorkerContext, path_text: str) -> None:
     run_sync(ctx.notifier.send_text(clip_text(path_text, 4000)))
 
@@ -206,6 +276,12 @@ def build_jobs(settings: Settings) -> list[JobSpec]:
     def every(seconds: int) -> IntervalTrigger:
         return IntervalTrigger(seconds=seconds, timezone=tz)
 
+    def discovery_trigger() -> CronTrigger:
+        d = settings.app.discovery
+        return CronTrigger(
+            timezone=tz, hour=d.run_at.hour, minute=d.run_at.minute, jitter=d.jitter_minutes * 60 or None
+        )
+
     return [
         JobSpec("vod_discovery", cron(hour=0, minute=30), job_vod_discovery, daily),
         JobSpec("nightly_pipeline", cron(hour=1, minute=0), job_nightly_pipeline, daily),
@@ -220,6 +296,12 @@ def build_jobs(settings: Settings) -> list[JobSpec]:
         JobSpec("weekly_learning", cron(day_of_week="sat", hour=8, minute=15), job_weekly_learning, daily),
         JobSpec("monthly_report", cron(day_of_week="sun", day="1-7", hour=8, minute=0), job_monthly_report, daily),
         JobSpec("heartbeat", every(60), job_heartbeat),
+        # finder-v3
+        JobSpec("campaign_discovery", discovery_trigger(), job_campaign_discovery, daily),
+        JobSpec("cr_submit", every(60), job_cr_submit),
+        JobSpec("cr_rejections", cron(day_of_week="sat", hour=7, minute=30), job_cr_rejections, daily),
+        JobSpec("chat_watch", every(300), job_chat_watch),
+        JobSpec("weekly_gaps", cron(day_of_week="sun", hour=9, minute=0), job_weekly_gaps, daily),
     ]
 
 

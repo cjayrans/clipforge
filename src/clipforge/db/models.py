@@ -496,6 +496,7 @@ class DiscoveredCampaignRow(Base):
     first_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(default=utcnow)
     checked_on: Mapped[date | None] = mapped_column(Date)
+    page_hash: Mapped[str | None] = mapped_column(String(64))  # the rules are re-read only when the page changes
 
 
 class RuleGapRow(Base):

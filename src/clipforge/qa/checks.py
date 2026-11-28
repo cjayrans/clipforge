@@ -259,7 +259,26 @@ def run_qa(
         checks.append(caption_check(platform, captions.get(platform), campaign.required_tags))
         if platform is Platform.YOUTUBE:
             checks.append(youtube_title_check(youtube_title))
+    checks.append(campaign_rules_check(campaign, manifest, p.duration_s, captions, platforms))
     return QAReport(clip_path=manifest.clip_path, checks=checks)
+
+
+def campaign_rules_check(
+    campaign: Campaign,
+    manifest: RenderManifest,
+    duration_s: float,
+    captions: Mapping[Platform, str],
+    platforms: Sequence[Platform],
+) -> QACheck:
+    """finder-v3, invariant 13: the clip against the rules of its campaign that the other QA checks do not already
+    cover (length limits from the brief, the overlay, unsupported rules), before it is sent for approval. Status,
+    platforms and captions are the campaign_active, platform and caption checks. Publishing runs the whole rule check
+    again (publish.dispatcher)."""
+    del captions, platforms  # covered by caption_check / platform_check
+    problems = compliance.campaign_rule_problems(
+        campaign, status=CampaignStatus.ACTIVE, duration_s=duration_s, captions={}, manifest=manifest
+    )
+    return _check("campaign_rules", problems)
 
 
 def file_integrity_check(manifest: RenderManifest) -> QACheck:

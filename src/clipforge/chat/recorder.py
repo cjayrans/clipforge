@@ -284,8 +284,12 @@ def run_chat(settings: Settings) -> None:
     from clipforge.db.migrate import upgrade
 
     if not settings.app.chat.enabled:
-        log.warning("chat recording is off (chat.enabled: false in config); nothing to do")
-        return
+        # Idle (with a heartbeat for the container health check) instead of exiting, so the compose service does
+        # not restart in a loop. The worker's chat_watch only alerts when recording is on.
+        log.warning("chat recording is off (chat.enabled: false in config); idling")
+        while True:
+            heartbeat.beat(settings.heartbeat_dir, HEARTBEAT_NAME)
+            time.sleep(300)
     helix = HelixClient.from_settings(settings)
     if helix is None:
         raise SystemExit("cf chat needs TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (to see who is live)")

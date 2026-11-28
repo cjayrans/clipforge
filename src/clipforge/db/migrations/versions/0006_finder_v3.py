@@ -47,6 +47,7 @@ def upgrade() -> None:
         sa.Column("first_seen_at", clipforge.db.models.UTCDateTime(), nullable=False),
         sa.Column("last_seen_at", clipforge.db.models.UTCDateTime(), nullable=False),
         sa.Column("checked_on", sa.Date(), nullable=True),
+        sa.Column("page_hash", sa.String(length=64), nullable=True),
         sa.ForeignKeyConstraint(
             ["campaign_id"], ["campaigns.id"], name=op.f("fk_discovered_campaigns_campaign_id_campaigns")
         ),

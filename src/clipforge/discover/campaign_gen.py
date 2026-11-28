@@ -1,0 +1,131 @@
+"""Campaign JSON from a checked brief (finder-v3). Everything campaign-specific comes from the brief's verified rules
+and the page's structured data; nothing campaign-specific is in code. The JSON is written to
+`data/campaigns/<slug>.json` (`campaigns/` is mounted read-only in the containers) and registered: ACTIVE only when
+every rule is supported (`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from clipforge import compliance
+from clipforge.compliance import ComplianceError
+from clipforge.config import Settings
+from clipforge.db import CampaignRow
+from clipforge.discover.directory import Detail
+from clipforge.ingest import registry
+from clipforge.schemas import CampaignIn, CampaignRule, CampaignStatus, Marketplace, Platform, RuleVerdict
+
+CAMPAIGNS_DIR = "campaigns"
+
+
+def _supported(rules: Sequence[CampaignRule], capability: str) -> list[CampaignRule]:
+    return [r for r in rules if r.capability == capability and r.verdict is RuleVerdict.SUPPORTED]
+
+
+def build_campaign(
+    detail: Detail,
+    rules: Sequence[CampaignRule],
+    *,
+    settings: Settings,
+    channels_hint: Sequence[str] = (),
+    summary: str = "",
+) -> CampaignIn:
+    app = settings.app
+    lst = detail.listing
+    our = {p.value for p in app.account_sets[app.discovery.account_set or next(iter(app.account_sets))].platforms}
+    platform_rules = _supported(rules, "platforms")
+    allowed = set(platform_rules[0].params.get("platforms", [])) if platform_rules else set(lst.platforms)
+    platforms = [Platform(p) for p in sorted(allowed & our & {x.value for x in Platform})]
+    pays = {p.platform: p for p in detail.payouts if p.platform in {x.value for x in platforms}}
+    cpm_by = {Platform(k): v.rate_per_1k for k, v in pays.items()}
+    min_by = {Platform(k): v.min_payout_usd for k, v in pays.items() if v.min_payout_usd is not None}
+    caps = [v.max_payout_usd for v in pays.values() if v.max_payout_usd]
+    tags: list[str] = []
+    for r in _supported(rules, "caption_text") + _supported(rules, "disclosure_tag"):
+        for t in r.params.get("texts", []):
+            if t.lower() != "#ad" and t not in tags:
+                tags.append(t)
+    twitch = _supported(rules, "twitch_vods")
+    channels: list[str] = []
+    for r in twitch:
+        channels += [c for c in r.params.get("channels", []) if c not in channels]
+    recency = _supported(rules, "recency_days")
+    lengths = _supported(rules, "clip_length")
+    lo = max([r.params["min_s"] for r in lengths if r.params.get("min_s") is not None], default=None)
+    hi = min([r.params["max_s"] for r in lengths if r.params.get("max_s") is not None], default=None)
+    style = " ".join(str(r.params.get("text", "")) for r in _supported(rules, "copy_style")).strip()
+    files = [u for r in _supported(rules, "supplied_files") for u in r.params.get("urls", [])]
+    notes = [summary.strip()] if summary.strip() else []
+    notes.append(f"Read automatically from {lst.url}; {len(rules)} rules, verdicts in `rules`.")
+    if detail.hidden_requirements or detail.hidden_references:
+        notes.append(
+            f"The public page hides {detail.hidden_requirements} requirement(s) and {detail.hidden_references} file(s) "
+            "until joining: re-checked after joining."
+        )
+    data: dict[str, Any] = {
+        "marketplace": Marketplace.CONTENT_REWARDS.value,
+        "name": lst.title,
+        "url": lst.url,
+        "submission_url": lst.url,
+        "cpm_usd": max(cpm_by.values(), default=lst.rate_per_1k or 0.0),
+        "cpm_by_platform": {k.value: v for k, v in cpm_by.items()},
+        "min_payout_usd": min(min_by.values(), default=None),
+        "min_payout_by_platform": {k.value: v for k, v in min_by.items()},
+        "per_clip_cap_usd": max(caps) if caps else None,
+        "budget_total_usd": lst.budget_total_usd,
+        "budget_remaining_usd": lst.budget_left_usd,
+        "participants": lst.creators,
+        "allowed_platforms": [p.value for p in platforms],
+        "required_tags": tags,
+        "disclosure_text": "#ad",
+        "rules_notes": " ".join(notes)[:4000],
+        "content_kind": "game",
+        "footage_mode": "streamer_stream" if twitch else "supplied",
+        "allow_stream_download": bool(twitch),
+        "stream_channels": channels or (list(channels_hint) if twitch else []),
+        "auto_register_vods": bool(twitch),
+        "recent_vod_days": int(recency[0].params["days"]) if recency else None,
+        "min_clip_s": max(10.0, float(lo)) if lo is not None else None,
+        "max_clip_s": min(90.0, float(hi)) if hi is not None else None,
+        "copy_style_notes": style[:1000],
+        "moment_profile": app.discovery.moment_profile,
+        "source_urls": files,
+        "rules": [r.model_dump(mode="json") for r in rules],
+        "source_page_url": lst.url,
+        "layout": "auto",
+    }
+    return CampaignIn.model_validate(data)
+
+
+def write_campaign_json(campaign: CampaignIn, data_dir: Path) -> Path:
+    out = data_dir / CAMPAIGNS_DIR / f"{campaign.slug}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(campaign.model_dump(mode="json", exclude_none=True), indent=2) + "\n", encoding="utf-8")
+    return out
+
+
+def register(
+    session: Session, settings: Settings, campaign: CampaignIn, *, page_text: str
+) -> tuple[CampaignRow, CampaignStatus, str]:
+    """Register (or update) the campaign: ACTIVE when invariant 16 holds, PAUSED otherwise. Returns
+    (row, status, why). An existing campaign's status is changed only to PAUSED, never back to ACTIVE here."""
+    why = ""
+    try:
+        compliance.assert_rules_all_supported(campaign.rules, page_text)
+        registry.validate_campaign_setup(campaign, settings)
+        status = CampaignStatus.ACTIVE
+    except (ComplianceError, registry.RegistryError, ValueError) as exc:
+        status, why = CampaignStatus.PAUSED, str(exc)
+    row, created = registry.upsert_campaign(session, campaign, status=status, actor="system")
+    if not created and status is CampaignStatus.PAUSED and row.status is CampaignStatus.ACTIVE:
+        registry.set_campaign_status(session, settings, row.id, CampaignStatus.PAUSED, actor="system", detail=why)
+    if row.status is CampaignStatus.ACTIVE:
+        for url in campaign.source_urls:
+            registry.add_source(session, settings, row.id, str(url))
+    return row, row.status, why

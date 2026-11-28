@@ -26,6 +26,7 @@ TikTok branded content and private posts (verified 2026-11-23, invariant 4 priva
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, time, tzinfo
 from typing import NamedTuple
@@ -36,12 +37,15 @@ from clipforge.schemas import (
     ApprovalDecision,
     Campaign,
     CampaignIn,
+    CampaignRule,
     CampaignStatus,
     Evening,
     Platform,
     Rect,
     RenderManifest,
+    RuleVerdict,
     SourceHost,
+    hosted_on,
 )
 
 
@@ -655,3 +659,129 @@ def assert_slot_in_window(slot_at: datetime, window_start: time, window_end: tim
     local = slot_at.astimezone(tz).time().replace(tzinfo=None)
     if not window_start <= local < window_end:
         raise ComplianceError(11, f"slot {local:%H:%M} outside operator window {window_start:%H:%M}-{window_end:%H:%M}")
+
+
+# --------------------------------------------------------------------------------------------------
+# finder-v3 (invariants 13-16)
+# --------------------------------------------------------------------------------------------------
+
+
+def _norm_quote(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[\u2018\u2019\u201c\u201d\"'`*_~]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def quote_on_page(quote: str, page_text: str) -> bool:
+    """The quote (or every part of it around '...') is in the page text, ignoring case, quote marks and spacing."""
+    page = _norm_quote(page_text)
+    parts = [_norm_quote(p) for p in re.split(r"\.\.\.|\u2026", quote) if _norm_quote(p)]
+    return bool(parts) and all(p in page for p in parts)
+
+
+def assert_rules_all_supported(rules: Sequence[CampaignRule], page_text: str) -> None:
+    """Invariant 16: automation makes a campaign ACTIVE only when every rule read from its brief is supported and
+    each one is quoted from the page it was read from. Anything else registers it PAUSED (or not at all)."""
+    if not rules:
+        raise ComplianceError(16, "no rules were read from the brief; a campaign with no rules is never activated")
+    for r in rules:
+        if r.verdict is not RuleVerdict.SUPPORTED:
+            raise ComplianceError(16, f"rule not supported ({r.verdict.value}): {r.text[:120]!r}")
+        if not quote_on_page(r.text, page_text):
+            raise ComplianceError(16, f"rule is not quoted from the brief: {r.text[:120]!r}")
+
+
+def campaign_rule_problems(
+    campaign: CampaignIn,
+    *,
+    status: CampaignStatus,
+    duration_s: float,
+    captions: Mapping[Platform, str],
+    manifest: RenderManifest | None = None,
+    source_recorded_at: datetime | None = None,
+    now: datetime | None = None,
+) -> list[str]:
+    """Invariant 13: a rendered clip against its campaign's rules (run before Telegram approval and again before
+    publishing). Empty when it complies."""
+    problems: list[str] = []
+    if status is not CampaignStatus.ACTIVE:
+        problems.append(f"campaign is {status.value}: nothing is published for it")
+    if any(r.verdict is not RuleVerdict.SUPPORTED for r in campaign.rules):
+        problems.append("campaign has a rule that is not supported")
+    if campaign.min_clip_s is not None and duration_s < campaign.min_clip_s - 0.05:
+        problems.append(f"clip is {duration_s:.1f}s; the campaign needs at least {campaign.min_clip_s:g}s")
+    if campaign.max_clip_s is not None and duration_s > campaign.max_clip_s + 0.05:
+        problems.append(f"clip is {duration_s:.1f}s; the campaign allows at most {campaign.max_clip_s:g}s")
+    for platform, text in captions.items():
+        if platform not in campaign.allowed_platforms:
+            problems.append(f"{platform.value} is not a platform of this campaign")
+        if not (text == AD_PREFIX or text.startswith(AD_PREFIX + " ")):
+            problems.append(f"{platform.value} caption does not start with {AD_PREFIX.strip()}")
+        for tag in campaign.required_tags:
+            if platform is Platform.X and contains_url(tag):
+                continue
+            if tag.lower() not in text.lower():
+                problems.append(f"{platform.value} caption is missing the required text {tag!r}")
+    if campaign.overlay is not None:
+        ov = manifest.overlay if manifest is not None else None
+        if ov is None:
+            problems.append("the campaign overlay is not on the clip")
+        elif campaign.overlay.full_duration and not ov.full_duration:
+            problems.append("the campaign overlay must cover the whole clip")
+    if campaign.recent_vod_days is not None and source_recorded_at is not None:
+        age = ((now or datetime.now(source_recorded_at.tzinfo)) - source_recorded_at).total_seconds() / 86400
+        if age > campaign.recent_vod_days:
+            problems.append(
+                f"footage is {age:.0f} days old; the campaign takes the last {campaign.recent_vod_days} days"
+            )
+    return problems
+
+
+def assert_campaign_rules(
+    campaign: CampaignIn,
+    *,
+    status: CampaignStatus,
+    duration_s: float,
+    captions: Mapping[Platform, str],
+    manifest: RenderManifest | None = None,
+    source_recorded_at: datetime | None = None,
+    now: datetime | None = None,
+) -> None:
+    problems = campaign_rule_problems(
+        campaign, status=status, duration_s=duration_s, captions=captions, manifest=manifest,
+        source_recorded_at=source_recorded_at, now=now,
+    )  # fmt: skip
+    if problems:
+        raise ComplianceError(13, "; ".join(problems))
+
+
+CR_AUTOMATION_HOSTS = ("contentrewards.com",)
+
+
+def assert_automation_host(url: str) -> None:
+    """Invariant 14: browser automation only on contentrewards.com (Whop's terms ban automated access; Whop-hosted
+    campaigns get Telegram buttons instead)."""
+    if hosted_on(url) != "contentrewards":
+        raise ComplianceError(
+            14, f"browser automation is only allowed on contentrewards.com, not {urlsplit(url).netloc}"
+        )
+
+
+class PaceCounts(NamedTuple):
+    joins_tonight: int
+    joins_this_week: int
+    seconds_since_last_action: float | None
+
+
+def assert_pace(kind: str, counts: PaceCounts, *, max_per_night: int, max_per_week: int, min_spacing_s: float) -> None:
+    """Invariant 15: at most 1 join a night and 3 a week (config may be stricter, never looser), actions spaced out."""
+    nightly, weekly = min(max_per_night, 1), min(max_per_week, 3)
+    if kind == "join":
+        if counts.joins_tonight >= nightly:
+            raise ComplianceError(15, f"already {counts.joins_tonight} join(s) tonight (max {nightly})")
+        if counts.joins_this_week >= weekly:
+            raise ComplianceError(15, f"already {counts.joins_this_week} join(s) this week (max {weekly})")
+    if counts.seconds_since_last_action is not None and counts.seconds_since_last_action < min_spacing_s:
+        raise ComplianceError(
+            15, f"last Content Rewards action {counts.seconds_since_last_action:.0f}s ago (min {min_spacing_s:.0f}s)"
+        )

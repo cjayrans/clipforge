@@ -1,0 +1,60 @@
+"""finder-v3 in Telegram: a Join button for each discovered campaign whose visible rules are all supported but that the
+browser does not join (Whop-hosted, automation off or paced out), and `/brief <id>` to check a pasted brief."""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+from clipforge.db import DiscoveredCampaignRow, session_scope
+from clipforge.review.notify import Notifier, NotifyError
+from clipforge.review.service import get_flag, set_flag
+
+log = logging.getLogger(__name__)
+
+
+def join_flag(row_id: int) -> str:
+    return f"join_sent:{row_id}"
+
+
+def join_text(row: DiscoveredCampaignRow) -> str:
+    rate = f"${row.rate_usd:.2f}/1K" if row.rate_usd is not None else "rate ?"
+    left = ""
+    if row.budget_total_usd and row.budget_paid_usd is not None:
+        left = f", {(row.budget_total_usd - row.budget_paid_usd) / row.budget_total_usd * 100:.0f}% budget left"
+    return (
+        f"JOIN? {row.title}\n{rate}{left}, {row.participants or 0} creators, {', '.join(row.platforms)}\n"
+        f"Every visible rule is supported. Join it on the site, then send:\n/brief {row.id} <paste the full brief>\n"
+        "The brief is checked again (some rules only show after joining); any rule we cannot follow pauses it."
+    )
+
+
+def join_keyboard(url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Open campaign", url=url)]])
+
+
+async def send_pending_join_buttons(factory: sessionmaker[Session], notifier: Notifier) -> int:
+    with session_scope(factory) as session:
+        rows = session.scalars(
+            select(DiscoveredCampaignRow)
+            .where(DiscoveredCampaignRow.decision == "join_button")
+            .order_by(DiscoveredCampaignRow.id)
+        ).all()
+        todo = [(r.id, join_text(r), r.url) for r in rows if get_flag(session, join_flag(r.id)) is None]
+    sent = 0
+    for row_id, text, url in todo:
+        try:
+            message_id = await notifier.send_text(text, join_keyboard(url))
+        except NotifyError as exc:
+            log.warning("join button %s not sent (%s); will retry", row_id, exc)
+            continue
+        with session_scope(factory) as session:
+            row = session.get(DiscoveredCampaignRow, row_id)
+            if row is not None:
+                row.message_id = message_id
+            set_flag(session, join_flag(row_id), "sent")
+        sent += 1
+    return sent

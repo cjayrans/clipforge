@@ -1,0 +1,262 @@
+"""One Playwright persistent context on contentrewards.com, with the stop rules of COMPLIANCE invariant 14.
+
+The profile lives in `data/<crweb.profile_dir>` and is logged in once by the operator by hand (`make cr-login`); this
+code never types or stores a password and never fills a password field. After every navigation and click the page is
+checked: a page off contentrewards.com, a login prompt or a password field, or a CAPTCHA raises `StopAutomation`,
+which takes a screenshot to `data/browser/incidents/`, sets the halt flag (cleared only by `cf cr resume`), alerts the
+operator and is never retried. A selector that is not on the page raises `StopAutomation` too (unexpected page).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import random
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+import yaml  # type: ignore[import-untyped]
+from sqlalchemy.orm import Session, sessionmaker
+
+from clipforge import compliance
+from clipforge.compliance import ComplianceError
+from clipforge.config import Settings
+from clipforge.db import FlagRow, session_scope, utcnow
+from clipforge.review import alerts
+from clipforge.schemas import hosted_on
+
+HALT_FLAG = "cr_automation_halted"
+
+
+class StopAutomation(RuntimeError):
+    def __init__(self, kind: str, detail: str) -> None:
+        self.kind = kind
+        self.detail = detail
+        super().__init__(f"{kind}: {detail}")
+
+
+class Locator(Protocol):
+    def count(self) -> int: ...
+    def click(self, *, timeout: float | None = None) -> None: ...
+    def fill(self, value: str, *, timeout: float | None = None) -> None: ...
+    def inner_text(self, *, timeout: float | None = None) -> str: ...
+    @property
+    def first(self) -> Locator: ...
+
+
+class Page(Protocol):
+    @property
+    def url(self) -> str: ...
+    @property
+    def frames(self) -> list[Any]: ...
+    def goto(self, url: str, *, timeout: float | None = None) -> Any: ...
+    def locator(self, selector: str) -> Locator: ...
+    def screenshot(self, *, path: str) -> Any: ...
+    def wait_for_timeout(self, timeout: float) -> None: ...
+
+
+@dataclass(frozen=True)
+class Selectors:
+    verified: bool
+    login_markers: list[str]
+    captcha_frames: list[str]
+    captcha_markers: list[str]
+    join_button: str
+    joined_marker: str
+    brief_container: str
+    submit_open: str
+    submit_url_input: str
+    submit_confirm: str
+    submit_success: str
+    submissions_url: str
+    submission_row: str
+    rejection_reason: str
+
+    @classmethod
+    def load(cls, path: Path) -> Selectors:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return cls(**{k: raw[k] for k in cls.__dataclass_fields__})
+
+
+def halted(session: Session) -> str | None:
+    flag = session.get(FlagRow, HALT_FLAG)
+    return flag.value if flag is not None else None
+
+
+def resume(session: Session) -> bool:
+    flag = session.get(FlagRow, HALT_FLAG)
+    if flag is None:
+        return False
+    session.delete(flag)
+    session.flush()
+    return True
+
+
+def check_page(page: Page, sel: Selectors) -> None:
+    """Invariant 14: stop on a page off contentrewards.com, a login prompt or password field, or a CAPTCHA."""
+    url = page.url or ""
+    if url and not url.startswith("about:") and hosted_on(url) != "contentrewards":
+        raise StopAutomation("unexpected_page", f"left contentrewards.com for {urlsplit(url).netloc}")
+    if "/login" in urlsplit(url).path or "/signin" in urlsplit(url).path:
+        raise StopAutomation("login_prompt", "the session is logged out (login page)")
+    if page.locator("input[type='password']").count() > 0:
+        raise StopAutomation("login_prompt", "a password field is on the page")
+    for frame in page.frames:
+        furl = str(getattr(frame, "url", "") or "")
+        if any(c in furl for c in sel.captcha_frames):
+            raise StopAutomation("captcha", f"CAPTCHA frame {urlsplit(furl).netloc}")
+    for marker in sel.captcha_markers:
+        if page.locator(marker).count() > 0:
+            raise StopAutomation("captcha", f"CAPTCHA on the page ({marker})")
+    for marker in sel.login_markers:
+        if page.locator(marker).count() > 0:
+            raise StopAutomation("login_prompt", f"login prompt on the page ({marker})")
+
+
+ContextFactory = Callable[[Path, bool], Any]  # (profile dir, headless) -> context with .pages / .new_page() / .close()
+
+
+def playwright_context(profile: Path, headless: bool) -> Any:  # pragma: no cover - real browser
+    from playwright.sync_api import sync_playwright
+
+    pw = sync_playwright().start()
+    ctx = pw.chromium.launch_persistent_context(str(profile), headless=headless, locale="en-US")
+    setattr(ctx, "_clipforge_pw", pw)  # noqa: B010 - stopped in Browser.open's finally
+    return ctx
+
+
+@dataclass
+class CRSession:
+    """One browser session: navigate and act like a person (random pauses), check every page."""
+
+    page: Page
+    sel: Selectors
+    delay_s: tuple[float, float]
+    timeout_ms: float
+    sleep: Callable[[float], None] = time.sleep
+    rng: random.Random = field(default_factory=random.Random)
+    log: list[str] = field(default_factory=list)
+
+    def pause(self) -> None:
+        self.sleep(self.rng.uniform(*self.delay_s))
+
+    def goto(self, url: str) -> None:
+        compliance.assert_automation_host(url)
+        self.pause()
+        self.page.goto(url, timeout=self.timeout_ms)
+        self.log.append(f"goto {urlsplit(url).path}")
+        check_page(self.page, self.sel)
+
+    def present(self, selector: str) -> bool:
+        return self.page.locator(selector).count() > 0
+
+    def require(self, selector: str, what: str) -> Locator:
+        loc = self.page.locator(selector)
+        if loc.count() == 0:
+            raise StopAutomation("unexpected_page", f"{what} not found ({selector})")
+        return loc.first
+
+    def click(self, selector: str, what: str) -> None:
+        self.pause()
+        self.require(selector, what).click(timeout=self.timeout_ms)
+        self.log.append(f"click {what}")
+        check_page(self.page, self.sel)
+
+    def fill(self, selector: str, value: str, what: str) -> None:
+        if "password" in selector.lower():
+            raise ComplianceError(14, "the browser never fills a password field")
+        self.pause()
+        self.require(selector, what).fill(value, timeout=self.timeout_ms)
+        self.log.append(f"fill {what}")
+        check_page(self.page, self.sel)
+
+    def text(self, selector: str, what: str) -> str:
+        return self.require(selector, what).inner_text(timeout=self.timeout_ms)
+
+
+@contextlib.contextmanager
+def session_lock(path: Path) -> Iterator[None]:
+    """One browser session at a time (worker jobs and CLI commands share the profile)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise StopAutomation("busy", "another Content Rewards browser session is running") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+class Browser:
+    """Opens `CRSession`s on the persistent profile; turns StopAutomation into the halt flag, an incident screenshot
+    and an operator alert."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        factory: sessionmaker[Session],
+        *,
+        context_factory: ContextFactory = playwright_context,
+        selectors: Selectors | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.settings = settings
+        self.factory = factory
+        self.cfg = settings.app.crweb
+        self.context_factory = context_factory
+        self.sel = selectors or Selectors.load(Path(self.cfg.selectors_path))
+        self.sleep = sleep
+        self.profile = settings.data_dir / self.cfg.profile_dir
+        self.incidents = settings.data_dir / "browser" / "incidents"
+
+    def usable(self) -> str | None:
+        """Why automation may not run now, or None."""
+        if not self.cfg.enabled:
+            return "crweb.enabled is false"
+        if not self.sel.verified:
+            return "config/crweb_selectors.yaml is not verified yet"
+        if not self.profile.is_dir():
+            return "no logged-in browser profile (run make cr-login)"
+        with session_scope(self.factory) as s:
+            reason = halted(s)
+        return f"automation halted: {reason} (cf cr resume)" if reason else None
+
+    @contextlib.contextmanager
+    def open(self, *, headless: bool | None = None) -> Iterator[CRSession]:
+        with session_lock(self.settings.data_dir / "browser" / ".lock"):
+            ctx = self.context_factory(self.profile, self.cfg.headless if headless is None else headless)
+            try:
+                page = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
+                cr = CRSession(page, self.sel, self.cfg.delay_s, self.cfg.nav_timeout_s * 1000, sleep=self.sleep)
+                try:
+                    yield cr
+                except StopAutomation as exc:
+                    self._incident(page, exc)
+                    raise
+            finally:
+                with contextlib.suppress(Exception):
+                    ctx.close()
+                pw = getattr(ctx, "_clipforge_pw", None)
+                if pw is not None:
+                    with contextlib.suppress(Exception):
+                        pw.stop()
+
+    def _incident(self, page: Page, exc: StopAutomation) -> None:
+        self.incidents.mkdir(parents=True, exist_ok=True)
+        shot = self.incidents / f"{utcnow():%Y%m%dT%H%M%S}-{exc.kind}.png"
+        with contextlib.suppress(Exception):
+            page.screenshot(path=str(shot))
+        with session_scope(self.factory) as s:
+            if halted(s) is None:
+                s.add(FlagRow(key=HALT_FLAG, value=f"{exc.kind}: {exc.detail}"[:500]))
+            alerts.raise_alert(
+                s, alerts.CR_AUTOMATION_HALTED, "crweb",
+                f"Content Rewards automation stopped ({exc.kind}): {exc.detail}. Nothing will be retried. "
+                f"Screenshot: {shot.name}. Fix it in the browser profile (make cr-login), then cf cr resume.",
+            )  # fmt: skip
