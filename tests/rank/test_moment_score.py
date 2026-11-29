@@ -262,19 +262,19 @@ def test_rank_moments_end_to_end(fake: FakeAnthropic, client: ClaudeClient, prof
         motion=MOTION,
         frames=frames_factory,
     )
-    assert result.prompt_version == "propose_moments@2+score_moments@3+judge_frames@2+clip_copy@3"
+    assert result.prompt_version == "propose_moments@2+score_moments@3+judge_frames@2+clip_copy@4"
     run = result.moment_run
     assert {e.moment.found_by for e in run.evaluated} >= {"content", "signals"}
     assert all(c.copy_ is None for c in result.candidates)  # copy comes later, for the night's picks only
     for c in result.candidates:
-        assert c.moment.weights_version == "gta6-streamer-v2"
+        assert c.moment.weights_version == "gta6-streamer-v3"
         assert set(c.moment.scores) == set(profile.rubric_ids)
         assert c.moment.vision is not None
         assert c.moment.vision["scene"] == "gameplay"
         assert 12 <= c.end_s - c.start_s <= 45
     flagged = [c for c in result.candidates if "sexual" in c.moment.review_flags]
     assert flagged  # flagged, still a candidate
-    assert "moments (gta6-streamer-v2)" in result.detail()
+    assert "moments (gta6-streamer-v3)" in result.detail()
     assert "vision: " in result.detail()
 
     tools = [tool_of(b) for b in fake.requests]
