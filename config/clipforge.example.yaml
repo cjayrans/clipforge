@@ -62,6 +62,11 @@ monthly_api_cap_usd: 15
 per_source_cap_usd: 1.50     # one VOD (transcribe + content pass + scoring + vision + copy) stops at this
 min_free_gb: 15              # a download needs the VOD's estimated size plus this much free disk
 
+# Moment profile a game campaign gets when its JSON leaves `moment_profile` unset, by footage_mode. Filled in at
+# `cf campaign add`; an explicit moment_profile always wins. Talk campaigns never get one (transcript-window ranker).
+default_moment_profiles:
+  streamer_stream: gta6-streamer
+
 campaign_filter:             # Used by `cf campaign check` and the Claude chat prompt
   min_approval_rate_pct: 40          # only applied when the campaign shows one
   min_budget_to_cap_ratio: 5

@@ -15,11 +15,20 @@ from __future__ import annotations
 from datetime import date, time
 from functools import cached_property
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from clipforge import compliance
@@ -29,6 +38,8 @@ DEFAULT_CONFIG_PATH = Path("config/clipforge.yaml")
 EXAMPLE_CONFIG_PATH = Path("config/clipforge.example.yaml")
 
 DayType = Literal["weekdays", "saturday", "sunday"]
+FootageMode = Literal["supplied", "streamer_stream", "own_gameplay", "official_broadcast"]
+ProfileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]  # as CampaignIn.moment_profile
 
 
 class ConfigError(ValueError):
@@ -229,6 +240,12 @@ class AppConfig(_Strict):
     # moments-v2: spend guard per source (download -> rank of one VOD), and free disk needed before a download.
     per_source_cap_usd: float = Field(default=1.50, gt=0)
     min_free_gb: float = Field(default=15.0, ge=0)
+    # Moment profile (config/moment_profiles/<name>.yaml) for a game campaign whose JSON leaves moment_profile unset,
+    # keyed by footage_mode. Applied at `cf campaign add` (ingest.registry.apply_campaign_defaults). The default
+    # names the niche's profile, never a streamer: per-streamer settings live only in the campaign JSON.
+    default_moment_profiles: dict[FootageMode, ProfileName] = Field(
+        default_factory=lambda: {"streamer_stream": "gta6-streamer"}
+    )
     campaign_filter: CampaignFilter
     youtube: YoutubeConfig
     retention: RetentionConfig
