@@ -215,7 +215,7 @@ class GeminiConfig(_Strict):
     skim_chunk_s: float = Field(default=1200.0, ge=120, le=3600)
     skim_overlap_s: float = Field(default=60.0, ge=0, le=300)
     inline_max_mb: float = Field(default=18.0, gt=0, le=19.5)
-    timeout_s: float = Field(default=180.0, gt=0)
+    timeout_s: float = Field(default=600.0, gt=0)  # 3.8-flash took 259 s on a 2-min window under load (28 Nov)
     max_output_tokens: int = Field(default=4096, ge=512, le=32768)
     skim_enabled: bool = True
 

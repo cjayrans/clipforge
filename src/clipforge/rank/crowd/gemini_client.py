@@ -211,10 +211,19 @@ class GeminiClient:
         return int(getattr(resp, "total_tokens", 0) or 0)
 
     def _call(self, fn: Callable[[], Any]) -> Any:
-        for attempt in self._retrying():
-            with attempt:
-                watchdog.check()
-                return fn()
+        """Retries transient failures. What still fails after the retries becomes a GeminiError, so watch and skim
+        drop just that candidate or chunk; cap and watchdog stops pass through and end the run."""
+        try:
+            for attempt in self._retrying():
+                with attempt:
+                    watchdog.check()
+                    return fn()
+        except (GeminiError, watchdog.WatchdogError, costs.SpendCapReached, costs.GeminiCapReached):
+            raise
+        except Exception as exc:  # noqa: BLE001 - SDK and transport errors (timeouts, 4xx/5xx) after the retries
+            status = _status(exc)
+            detail = f"{type(exc).__name__}{f' {status}' if status is not None else ''}"
+            raise GeminiError(f"Gemini call failed after {self.max_attempts} attempt(s): {detail}") from exc
         raise GeminiError("unreachable")  # pragma: no cover
 
     def generate_json(

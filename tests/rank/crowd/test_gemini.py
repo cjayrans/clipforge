@@ -124,6 +124,46 @@ def test_transient_errors_are_retried(ledger: sessionmaker[Session], app_config:
     assert len(sdk.interactions.calls) == 2
 
 
+class APITimeoutError(Exception):
+    """Named like the SDK's client-side timeout (google.genai._interactions_errors.APITimeoutError)."""
+
+
+def test_a_call_still_failing_after_the_retries_is_a_gemini_error(
+    ledger: sessionmaker[Session], app_config: AppConfig
+) -> None:
+    sdk = FakeSDK([APITimeoutError(), APITimeoutError(), APITimeoutError()])
+    client = _client(sdk, ledger, app_config)
+    with pytest.raises(GeminiError, match="after 3 attempt"):
+        client.generate_json("gemini-3.8-flash", video=VideoInput(10, data=b"x"), system="s", prompt="p", schema={},
+                             fps=1.0, resolution="low")  # fmt: skip
+    assert len(sdk.interactions.calls) == 3
+
+
+def test_a_timed_out_watch_drops_only_that_candidate(
+    tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
+) -> None:
+    # source-2 dry run (28 Nov): three client timeouts on one window escaped and ended the whole run
+    sdk = FakeSDK([APITimeoutError(), APITimeoutError(), APITimeoutError(), verdict()])
+    client = _client(sdk, ledger, app_config)
+    runner, _ = fake_runner()
+    first = watch_candidate(client, CrowdCandidate(600, 620, score=50), src=tmp_path / "v.mp4", duration_s=7200,
+                            campaign=campaign_in(), profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
+    assert first.dropped is not None
+    assert first.dropped.startswith("gemini:")
+    assert "APITimeoutError" in first.dropped
+    second = watch_candidate(client, CrowdCandidate(900, 920, score=50), src=tmp_path / "v.mp4", duration_s=7200,
+                             campaign=campaign_in(), profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
+    assert second.dropped is None
+
+
+def test_cap_stops_are_not_wrapped(ledger: sessionmaker[Session], app_config: AppConfig) -> None:
+    sdk = FakeSDK([costs.GeminiCapReached("night", 3.9, 0.2, 4.0)])
+    client = _client(sdk, ledger, app_config)
+    with pytest.raises(costs.GeminiCapReached):
+        client.generate_json("gemini-3.8-flash", video=VideoInput(10, data=b"x"), system="s", prompt="p", schema={},
+                             fps=1.0, resolution="low")  # fmt: skip
+
+
 def test_estimate_uses_documented_token_rates() -> None:
     # 100 s at 1 fps, medium: 100 x 70 video + 100 x 25 audio + prompt
     est = estimate_input_tokens(100, fps=1.0, resolution="medium", prompt_chars=0)
