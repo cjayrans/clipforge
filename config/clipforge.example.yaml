@@ -66,6 +66,8 @@ prices:                      # USD; check current pricing pages monthly
   # gemini-3.8-flash doubles on 2027-01-01 (input 1.50, output 7.50): update this line then.
   gemini-3.8-flash:      { input_per_mtok: 0.75, output_per_mtok: 3.75 }
   gemini-3.5-flash-lite: { input_per_mtok: 0.30, output_per_mtok: 2.50 }
+  # Fallback judge when 3.8 Flash is overloaded (read 2026-11-30); same price, same 2027-01-01 doubling.
+  gemini-3.6-flash:      { input_per_mtok: 0.75, output_per_mtok: 3.75 }
 
 monthly_api_cap_usd: 50       # finder-v3: Gemini watching adds about $1 per VOD (2026-11-27 decision)
 per_source_cap_usd: 3.00     # one VOD, every service (transcribe + Gemini + copy) stops at this; Gemini alone stops at gemini.per_vod_cap_usd
@@ -136,3 +138,14 @@ gemini:
   thinking_level: low
   judge_fps: 1.0
   skim_fps: 0.5
+  # Overload limits: the SDK never retries; ours max 3 attempts. Hard limits per call (waits included), per
+  # candidate and for the whole watch stage; unwatched candidates are dropped as watch_timeout.
+  call_limit_s: 120
+  max_attempts: 3
+  backoff_max_s: 10
+  max_retry_after_s: 60
+  candidate_limit_s: 360
+  watch_parallel: 4
+  watch_stage_limit_s: 3600
+  fallback_model: gemini-3.6-flash   # never a Flash-Lite model (they only skim)
+  fallback_after_overloads: 2

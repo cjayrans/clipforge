@@ -226,9 +226,32 @@ class GeminiConfig(_Strict):
     skim_chunk_s: float = Field(default=1200.0, ge=120, le=3600)
     skim_overlap_s: float = Field(default=60.0, ge=0, le=300)
     inline_max_mb: float = Field(default=18.0, gt=0, le=19.5)
-    timeout_s: float = Field(default=600.0, gt=0)  # 3.8-flash took 259 s on a 2-min window under load (28 Nov)
     max_output_tokens: int = Field(default=4096, ge=512, le=32768)
     skim_enabled: bool = True
+    # Overload handling (2026-11-30, after the source-2 dry run hung for 30 h on a server Retry-After inside the SDK's
+    # own retries). The SDK never retries; only GeminiClient does, within these limits. One stuck call never holds a
+    # night: every call, every candidate and the watch stage have a hard limit.
+    call_limit_s: float = Field(default=120.0, gt=0, le=600, description="Per call, all attempts and waits included.")
+    max_attempts: int = Field(default=3, ge=1, le=3)
+    backoff_max_s: float = Field(default=10.0, gt=0, le=60)
+    max_retry_after_s: float = Field(default=60.0, ge=0, le=60, description="Longer server Retry-After: give up.")
+    candidate_limit_s: float = Field(default=360.0, gt=0, le=1800, description="Per candidate: cut, upload, judge.")
+    watch_parallel: int = Field(default=4, ge=1, le=8)
+    watch_stage_limit_s: float = Field(default=3600.0, gt=0, description="Unwatched candidates: watch_timeout.")
+    # Judges a candidate after `fallback_after_overloads` overloaded (503) replies, or a timed-out call, on the judge.
+    # Never a Flash-Lite model: Flash-Lite only skims. Verified 2026-11-30 (models page + models.list on the key):
+    # gemini-3.6-flash is the stable previous-generation Flash, video input, same price as 3.8 Flash.
+    fallback_model: str | None = "gemini-3.6-flash"
+    fallback_after_overloads: int = Field(default=2, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def _lite_never_judges(self) -> Self:
+        for name, model in (("judge_model", self.judge_model), ("fallback_model", self.fallback_model)):
+            if model and "lite" in model.lower():
+                raise ValueError(f"gemini.{name} {model!r}: Flash-Lite models only skim, they never judge")
+        if self.fallback_model == self.judge_model:
+            raise ValueError("gemini.fallback_model must differ from gemini.judge_model")
+        return self
 
 
 class Style(BaseModel):
@@ -398,10 +421,14 @@ class AppConfig(_Strict):
             raise ValueError("gemini.per_vod_cap_usd must not exceed gemini.per_night_cap_usd")
         return self
 
+    def model_priced(self, model: str) -> bool:
+        p = self.prices.get(model)
+        return p is not None and p.input_per_mtok is not None and p.output_per_mtok is not None
+
     def gemini_priced(self) -> bool:
-        """Both Gemini models have a price (the crowd finder refuses to spend without one)."""
-        prices = [self.prices.get(m) for m in (self.gemini.judge_model, self.gemini.skim_model)]
-        return all(p is not None and p.input_per_mtok is not None and p.output_per_mtok is not None for p in prices)
+        """Both Gemini models have a price (the crowd finder refuses to spend without one). The fallback judge is
+        only used when it has a price too (GeminiClient.fallback_model)."""
+        return all(self.model_priced(m) for m in (self.gemini.judge_model, self.gemini.skim_model))
 
     @cached_property
     def tz(self) -> ZoneInfo:

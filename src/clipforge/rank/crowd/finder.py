@@ -4,12 +4,21 @@ distinct top N. Persists nothing except cost rows (through the Gemini client). E
 Final score (0-100) = `blend.crowd` x crowd score + `blend.watched` x watched score (profile, versioned by
 `weights_version`; re-fitted from `cf report moments`). Candidates whose final score is under `gates.min_score` are
 dropped. Overlapping picks (more than half of the shorter) keep the better one.
+
+Watching runs `gemini.watch_parallel` candidates at a time (each in a copy of the context, so cost rows keep their
+source and stage). Each candidate ends by `gemini.candidate_limit_s`, and the whole stage by
+`gemini.watch_stage_limit_s`: a candidate not started (or cut short) by then is dropped as `watch_timeout`, logged,
+and the run finishes with what it has. One stuck call never holds a night.
 """
 
 from __future__ import annotations
 
+import contextvars
+import logging
+import threading
 import time
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,11 +36,14 @@ from clipforge.rank.crowd.watch import PROMPT_NAME as WATCH_PROMPT
 from clipforge.rank.crowd.watch import Watched, watch_candidate
 from clipforge.rank.moments import text_in
 from clipforge.rank.profile import MomentProfile
-from clipforge.rank.prompts import load_prompt, prompt_version_tag
+from clipforge.rank.prompts import Prompt, load_prompt, prompt_version_tag
 from clipforge.rank.signals import sensitive_hits
 from clipforge.schemas import CampaignIn, Candidate, GateResult, MomentScore, Word
 
 MAX_OVERLAP = 0.5
+WATCH_TIMEOUT = "watch_timeout"
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -144,6 +156,61 @@ def to_candidate(
     )
 
 
+def _watch_all(
+    client: GeminiClient,
+    crowd: Sequence[CrowdCandidate],
+    run: FinderRun,
+    *,
+    src: Path,
+    duration_s: float,
+    campaign: CampaignIn,
+    profile: MomentProfile,
+    prompt: Prompt,
+    scratch: Path | None,
+    runner: Runner,
+) -> list[Watched]:
+    """Watch every candidate, `gemini.watch_parallel` at a time, within the stage limit. A Gemini cap stops the
+    candidates not yet started (`run.stopped`); spend caps and the watchdog stop everything and propagate."""
+    g = client.app.gemini
+    stage_end = client.clock() + g.watch_stage_limit_s
+    stop = threading.Event()
+
+    def one(cand: CrowdCandidate) -> Watched | None:
+        if stop.is_set():
+            return None
+        now = client.clock()
+        if now >= stage_end - 1.0:
+            return Watched(candidate=cand, dropped=f"{WATCH_TIMEOUT}: watch stage limit reached before it started")
+        try:
+            return watch_candidate(
+                client, cand, src=src, duration_s=duration_s, campaign=campaign, profile=profile, prompt=prompt,
+                scratch=scratch, runner=runner, deadline=min(now + g.candidate_limit_s, stage_end),
+            )  # fmt: skip
+        except costs.GeminiCapReached as exc:
+            stop.set()
+            run.stopped = str(exc)
+            return None
+        except BaseException:
+            stop.set()
+            raise
+
+    out: list[Watched] = []
+    with ThreadPoolExecutor(max_workers=g.watch_parallel, thread_name_prefix="watch") as pool:
+        futures: list[Future[Watched | None]] = [
+            pool.submit(contextvars.copy_context().run, one, cand) for cand in crowd
+        ]
+        try:
+            for fut in futures:
+                w = fut.result()
+                if w is not None:
+                    out.append(w)
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            raise
+    return out
+
+
 def find_moments(
     *,
     client: GeminiClient,
@@ -196,20 +263,17 @@ def find_moments(
     t0 = time.monotonic()
     prompt = load_prompt(WATCH_PROMPT)
     with costs.stage("watch"):
-        for cand in crowd:
-            try:
-                w = watch_candidate(
-                    client, cand, src=src, duration_s=duration_s, campaign=campaign, profile=profile, prompt=prompt,
-                    scratch=scratch, runner=runner,
-                )  # fmt: skip
-            except costs.GeminiCapReached as exc:
-                run.stopped = str(exc)
-                break
-            run.watched.append(w)
-            if w.dropped and w.dropped.startswith(("gemini:", "media:")):
-                result.failed_batches.append(f"watch {cand.start_s:.0f}s: {w.dropped}")
-            if w.watched_score is not None:
-                run.finals[id(w)] = blend(cand.score, w.watched_score, profile)
+        watched = _watch_all(client, crowd, run, src=src, duration_s=duration_s, campaign=campaign, profile=profile,
+                             prompt=prompt, scratch=scratch, runner=runner)  # fmt: skip
+    for w in watched:
+        run.watched.append(w)
+        if w.dropped and w.dropped.startswith(("gemini:", "media:", WATCH_TIMEOUT)):
+            result.failed_batches.append(f"watch {w.candidate.start_s:.0f}s: {w.dropped}")
+        if w.watched_score is not None:
+            run.finals[id(w)] = blend(w.candidate.score, w.watched_score, profile)
+    timed_out = sum(1 for w in watched if (w.dropped or "").startswith(WATCH_TIMEOUT))
+    if timed_out:
+        log.warning("watch: %d of %d candidates dropped as %s", timed_out, len(crowd), WATCH_TIMEOUT)
     run.stage_s["watch"] = time.monotonic() - t0
 
     kept: list[Watched] = []

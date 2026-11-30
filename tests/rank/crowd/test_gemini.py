@@ -142,18 +142,22 @@ def test_a_call_still_failing_after_the_retries_is_a_gemini_error(
 def test_a_timed_out_watch_drops_only_that_candidate(
     tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
 ) -> None:
-    # source-2 dry run (28 Nov): three client timeouts on one window escaped and ended the whole run
-    sdk = FakeSDK([APITimeoutError(), APITimeoutError(), APITimeoutError(), verdict()])
+    # source-2 dry run (28 Nov): three client timeouts on one window escaped and ended the whole run. Now the judge's
+    # timeouts send it to the fallback once; when that times out too, only this candidate is dropped.
+    sdk = FakeSDK([APITimeoutError()] * 6 + [verdict()])
     client = _client(sdk, ledger, app_config)
     runner, _ = fake_runner()
     first = watch_candidate(client, CrowdCandidate(600, 620, score=50), src=tmp_path / "v.mp4", duration_s=7200,
                             campaign=campaign_in(), profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
     assert first.dropped is not None
     assert first.dropped.startswith("gemini:")
-    assert "APITimeoutError" in first.dropped
+    assert "timeout" in first.dropped
+    assert first.fallback == "gemini-3.8-flash: timed out"
+    assert [c["model"] for c in sdk.interactions.calls] == ["gemini-3.8-flash"] * 3 + ["gemini-3.6-flash"] * 3
     second = watch_candidate(client, CrowdCandidate(900, 920, score=50), src=tmp_path / "v.mp4", duration_s=7200,
                              campaign=campaign_in(), profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
     assert second.dropped is None
+    assert second.model == "gemini-3.8-flash"
 
 
 def test_cap_stops_are_not_wrapped(ledger: sessionmaker[Session], app_config: AppConfig) -> None:

@@ -6,6 +6,10 @@ Gates, in order: `skip_rules` (a skip flag whose profile rule is `reject` drops 
 after the payoff, at most 45 s, tightest self-contained span or drop). The watched score is the profile-weighted
 rubric (0-100) x penalties (`watch.stranger_penalty` when a stranger would not get it within 2 s). Review flags never
 drop a moment; the Telegram preview asks the operator to check it.
+
+Judge and fallback: `gemini.judge_model` judges. After `gemini.fallback_after_overloads` overloaded (503) replies, or
+a call that ran out of time, the candidate is judged once more by `gemini.fallback_model` (never a Flash-Lite model)
+within the same candidate deadline. `Watched.model` records which model judged it.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from clipforge import costs
 from clipforge.ingest import watchdog
 from clipforge.rank.catalogue import catalogue_values
 from clipforge.rank.crowd.crowd import CrowdCandidate
-from clipforge.rank.crowd.gemini_client import GeminiClient, GeminiError, VideoInput
+from clipforge.rank.crowd.gemini_client import CallStats, GeminiClient, GeminiError, GeminiResult, VideoInput
 from clipforge.rank.crowd.media import MediaError, Runner, cut, window_bounds
 from clipforge.rank.crowd.window import Cut, Drop, decide_cut
 from clipforge.rank.moment_score import weighted_score
@@ -143,11 +147,20 @@ class Watched:
     tokens_out: int = 0
     estimate_tokens: int = 0
     seconds: float = 0.0
+    model: str | None = None  # the model that judged it (judge or fallback); None when no answer came back
+    fallback: str | None = None  # why the fallback model was asked, when it was
+    calls: CallStats = field(default_factory=CallStats)
+    wall_s: float = 0.0
 
     def gemini_record(self) -> dict[str, Any]:
         v = self.verdict
         rec: dict[str, Any] = {
             "model_window": [round(self.offset_s, 1)],
+            "judge_model": self.model,
+            "fallback": self.fallback,
+            "attempts": self.calls.attempts,
+            "overloads": self.calls.overloads,
+            "timeouts": self.calls.timeouts,
             "dropped": self.dropped,
             "penalties": self.penalties,
         }
@@ -220,9 +233,61 @@ def watch_candidate(
     prompt: Prompt | None = None,
     scratch: Path | None = None,
     runner: Runner = watchdog.run_watched,
+    deadline: float | None = None,
 ) -> Watched:
-    """Cut the window, ask Gemini, apply the gates and the cut rules. Gemini cap errors propagate (they stop the
-    finder); any other failure drops just this candidate with the reason."""
+    """Cut the window, ask Gemini (fallback model on overload), apply the gates and the cut rules. Everything ends
+    by `deadline` (monotonic; default `gemini.candidate_limit_s` from now). Gemini cap errors propagate (they stop
+    the finder); any other failure drops just this candidate with the reason."""
+    t_start = client.clock()
+    deadline = deadline if deadline is not None else t_start + client.app.gemini.candidate_limit_s
+    w = _watch(client, cand, src=src, duration_s=duration_s, campaign=campaign, profile=profile, prompt=prompt,
+               scratch=scratch, runner=runner, deadline=deadline)  # fmt: skip
+    w.wall_s = client.clock() - t_start
+    if w.dropped:
+        log.info("watch %.0f-%.0fs dropped: %s", cand.start_s, cand.end_s, w.dropped)
+    return w
+
+
+def _judge(
+    client: GeminiClient, w: Watched, video: VideoInput, system: str, user: str, schema: dict[str, Any], deadline: float
+) -> GeminiResult:
+    """The judge, then (on overload or a timed-out call) the fallback model once, within the candidate deadline."""
+    g = client.app.gemini
+    fallback = client.fallback_model
+    kw: dict[str, Any] = {"video": video, "system": system, "prompt": user, "schema": schema, "fps": g.judge_fps,
+                              "resolution": g.judge_resolution, "deadline": deadline, "stats": w.calls}  # fmt: skip
+    try:
+        return client.generate_json(
+            g.judge_model, **kw, stop_after_overloads=g.fallback_after_overloads if fallback else None
+        )
+    except GeminiError as exc:
+        overloaded = w.calls.overloads >= g.fallback_after_overloads
+        if fallback is None or not (overloaded or w.calls.timeouts):
+            raise
+        if client.clock() >= deadline - 1.0:
+            raise GeminiError(f"timeout: candidate limit reached before the fallback ({exc})") from exc
+        w.fallback = (
+            f"{g.judge_model}: {w.calls.overloads} overloaded repl{'y' if w.calls.overloads == 1 else 'ies'}"
+            if overloaded
+            else f"{g.judge_model}: timed out"
+        )
+        log.warning("watch: %s; asking %s", w.fallback, fallback)
+        return client.generate_json(fallback, **kw)
+
+
+def _watch(
+    client: GeminiClient,
+    cand: CrowdCandidate,
+    *,
+    src: Path,
+    duration_s: float,
+    campaign: CampaignIn,
+    profile: MomentProfile,
+    prompt: Prompt | None,
+    scratch: Path | None,
+    runner: Runner,
+    deadline: float,
+) -> Watched:
     prompt = prompt or load_prompt(PROMPT_NAME)
     g = client.app.gemini
     a, b = window_bounds(cand.start_s, cand.end_s, profile.watch.context_s, duration_s)
@@ -235,24 +300,26 @@ def watch_candidate(
             w.dropped = f"media: {exc}"
             return w
         size_mb = path.stat().st_size / 1e6
-        video = (
-            VideoInput(duration_s=b - a, data=path.read_bytes())
-            if size_mb <= g.inline_max_mb
-            else client.upload(path, b - a)
-        )
+        video: VideoInput | None = None
         try:
+            video = (
+                VideoInput(duration_s=b - a, data=path.read_bytes())
+                if size_mb <= g.inline_max_mb
+                else client.upload(path, b - a, deadline=deadline)
+            )
             user = render_prompt(prompt, profile, campaign, cand, offset_s=a, video_s=b - a, max_s=hi)
-            res = client.generate_json(
-                g.judge_model, video=video, system=prompt.system, prompt=user, schema=watch_schema(profile),
-                fps=g.judge_fps, resolution=g.judge_resolution,
-            )  # fmt: skip
+            res = _judge(client, w, video, prompt.system, user, watch_schema(profile), deadline)
         except (costs.GeminiCapReached, costs.SpendCapReached, costs.SourceSpendCapReached, watchdog.WatchdogError):
             raise
         except GeminiError as exc:
-            w.dropped = f"gemini: {exc}"
+            msg = str(exc)
+            w.dropped = f"watch_timeout: {msg}" if "timeout" in msg.lower() and client.clock() >= deadline - 1.0 \
+                else f"gemini: {msg}"  # fmt: skip
             return w
         finally:
-            client.delete(video)
+            if video is not None:
+                client.delete(video)
+    w.model = res.model
     w.tokens_in, w.tokens_out, w.estimate_tokens, w.seconds = (
         res.input_tokens,
         res.output_tokens + res.thought_tokens,

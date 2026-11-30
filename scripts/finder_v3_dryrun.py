@@ -121,19 +121,22 @@ def main() -> int:
         est = estimate_input_tokens(b - a, fps=g.judge_fps, resolution=g.judge_resolution, prompt_chars=1)
         count_note = f"window {b - a:.0f}s: count_tokens {counted:,} vs estimate {est:,} ({est / max(counted, 1):.2f}x)"
 
-    with costs.extra_guard(guard), costs.for_source(source.id, "watch"):
-        result, run = find_moments(
-            client=gemini, source_id=source.id, src=path, duration_s=duration, campaign=camp_model, profile=profile,
-            clips=clips, words=sorted_words(transcript), scratch=scratch / "tmp",
-        )  # fmt: skip
+    try:
+        with costs.extra_guard(guard), costs.for_source(source.id, "watch"):
+            result, run = find_moments(
+                client=gemini, source_id=source.id, src=path, duration_s=duration, campaign=camp_model,
+                profile=profile, clips=clips, words=sorted_words(transcript), scratch=scratch / "tmp",
+            )  # fmt: skip
+    finally:  # even when the run fails: the live ledger must hold every cent spent (monthly cap)
+        mirrored = _mirror_costs(factory, after_id, live_url)
+        print(f"mirrored {mirrored} cost rows to the live ledger")
     timings.update({f"finder: {k}": v for k, v in run.stage_s.items()})
-    mirrored = _mirror_costs(factory, after_id, live_url)
     total = time.monotonic() - started
     with session_scope(factory) as s:
         rows = s.scalars(select(CostRow).where(CostRow.id > after_id)).all()
         by_stage: dict[str, float] = defaultdict(float)
         for r in rows:
-            by_stage[f"{r.service} {r.stage or ''}".strip()] += r.usd
+            by_stage[f"{r.service} {r.stage or ''} ({r.model})".strip()] += r.usd
     lines += render(run, result.candidates, profile.weights_version, duration, clips, timings, by_stage, total,
                     count_note, notes, mirrored, campaign.name, source.url)  # fmt: skip
     args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -181,8 +184,8 @@ def render(run: FinderRun, picks, weights, duration, clips, timings, by_stage, t
         "",
         "Scores: final = 0.4 crowd + 0.6 watched (0-100); rubric hook arc arousal sendability clarity density (0-10).",
         "",
-        "| # | window | final | crowd | watched | archetype | rubric | found by | what happens | crowd evidence | Gemini verdict |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| # | window | final | crowd | watched | archetype | rubric | found by | viewer clip | judged by | what happens | crowd evidence | Gemini verdict |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, c in enumerate(picks[:10], 1):
         m = c.moment
@@ -197,9 +200,19 @@ def render(run: FinderRun, picks, weights, duration, clips, timings, by_stage, t
         )
         out.append(
             f"| {i} | {ts(c.start_s)}-{ts(c.end_s)} ({c.end_s - c.start_s:.0f}s) | {c.score} | {m.crowd_score:.0f} | "
-            f"{m.watched_score:.0f} | {m.archetype} | {rubric} | {m.found_by} | {md(g.get('what_happens') or '')[:140]} | "
+            f"{m.watched_score:.0f} | {m.archetype} | {rubric} | {m.found_by} | {clip_match(c, clips)} | "
+            f"{g.get('judge_model') or '?'}{' (fallback)' if g.get('fallback') else ''} | {md(g.get('what_happens') or '')[:140]} | "
             f"{md(m.crowd_evidence)[:120]} | {verdict} |"
         )
+    top = picks[:10]
+    matched = sum(1 for c in top if clip_match(c, clips) != "no")
+    out += [
+        "",
+        f"**Viewer clips:** {matched} of the top {len(top)} overlap a real viewer clip of this VOD "
+        f"({sum(1 for c in top if 'crowd_clips' in str(c.moment.found_by))} were found from one; "
+        f"{len(clips)} viewer clips in all).",
+    ]
+    out += watch_section(run)
     out += ["", "## Cost and time per stage", "", "| stage | wall time | cost |", "|---|---|---|"]
     for k, v in timings.items():
         out.append(f"| {k} | {v / 60:.1f} min | |")
@@ -210,6 +223,47 @@ def render(run: FinderRun, picks, weights, duration, clips, timings, by_stage, t
     out += ["## Notes", ""] + [f"- {n}" for n in notes]
     if run.skim.failed:
         out += [f"- skim chunk failed: {f}" for f in run.skim.failed]
+    return out
+
+
+def clip_match(c, clips) -> str:  # type: ignore[no-untyped-def]
+    """The viewer clip this pick overlaps most (views), or "no"."""
+    best = None
+    for v in clips:
+        ov = min(c.end_s, v.end_s) - max(c.start_s, v.start_s)
+        if ov > 0 and (best is None or ov > best[0]):
+            best = (ov, v)
+    return f"yes ({best[1].views} views, {best[0]:.0f}s overlap)" if best else "no"
+
+
+def watch_section(run: FinderRun) -> list[str]:
+    """Models used, fallbacks, timeouts and drops of the watch stage."""
+    from collections import Counter
+
+    judged = Counter(w.model for w in run.watched if w.model)
+    fallbacks = [w for w in run.watched if w.fallback]
+    attempts = sum(w.calls.attempts for w in run.watched)
+    overloads = sum(w.calls.overloads for w in run.watched)
+    timeouts = sum(w.calls.timeouts for w in run.watched)
+    walls = sorted(w.wall_s for w in run.watched if w.wall_s)
+    drops = Counter((w.dropped or "").split(":", 1)[0] for w in run.watched if w.dropped)
+    out = ["", "## Watch stage: models, timeouts, drops", ""]
+    out.append(f"- Candidates: {len(run.crowd)}; watched (an answer or a drop): {len(run.watched)}.")
+    out.append("- Judged by: " + (", ".join(f"{m} {n}" for m, n in judged.most_common()) or "none") + ".")
+    out.append(
+        f"- Fallbacks: {len(fallbacks)} (" + ("; ".join(sorted({w.fallback or "" for w in fallbacks})) or "none") + ")."
+    )
+    out.append(f"- Gemini attempts {attempts}: {overloads} overloaded (503) replies, {timeouts} client timeouts.")
+    if walls:
+        out.append(f"- Time per candidate: median {walls[len(walls) // 2]:.0f}s, max {walls[-1]:.0f}s.")
+    out.append("- Drops: " + (", ".join(f"{k} {v}" for k, v in drops.most_common()) or "none") + ".")
+    errs = Counter(
+        w.dropped
+        for w in run.watched
+        if w.dropped and w.dropped.split(":", 1)[0] in ("gemini", "watch_timeout", "media")
+    )
+    for reason, n in errs.most_common(8):
+        out.append(f"  - {n} x {md(reason)[:160]}")
     return out
 
 

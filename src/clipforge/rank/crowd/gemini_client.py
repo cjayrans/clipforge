@@ -10,6 +10,13 @@ Verified on 2026-11-28 against google-genai 3.6.1 (installed SDK types) and http
   "processing": {"type": "static", "fps": <0-24]}, "resolution": "low" | "medium" | "high"}`.
 - Tokens: 70 per video frame at low/medium, 280 at high; 25 audio tokens per second. Thinking tokens bill as output.
 - `temperature` is never sent. `store=False`: the request is not kept for later retrieval (licensed footage).
+
+Retries (2026-11-30): the SDK's own retries are off (`HttpOptions.retry_options.attempts=1`: "0 and 1 both mean no
+retries", google-genai 3.6.1 `_translate_retry_config` / `retry_args`). Left on, it retried 503s up to 4 times and
+slept for whatever `Retry-After` the server sent, uncapped, which held the source-2 dry run for 30 hours. Only `_call`
+retries: at most `gemini.max_attempts`, backoff capped at `gemini.backoff_max_s`, a server Retry-After over
+`gemini.max_retry_after_s` ends the call, and every call (attempts and waits) ends by `gemini.call_limit_s` or the
+caller's deadline, whichever is first; each attempt's HTTP timeout is the time left.
 Before every call the cost is estimated from those rates and checked against the Gemini caps (`costs.gemini_guard`,
 COMPLIANCE #17); afterwards the real usage is recorded. `count_tokens` confirms the estimate (run once per VOD).
 """
@@ -17,17 +24,16 @@ COMPLIANCE #17); afterwards the real usage is recorded. `count_tokens` confirms 
 from __future__ import annotations
 
 import base64
-import functools
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
-from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from clipforge import costs
 from clipforge.config import AppConfig, Settings
@@ -98,14 +104,60 @@ def _status(exc: BaseException) -> int | None:
     return None
 
 
+STOPS: tuple[type[BaseException], ...] = (
+    GeminiError,
+    watchdog.WatchdogError,
+    costs.SpendCapReached,
+    costs.SourceSpendCapReached,
+    costs.GeminiCapReached,
+)
+OVERLOAD_WORDS = ("overloaded", "high demand", "unavailable")
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__
+
+
+def _is_overload(exc: BaseException) -> bool:
+    """A 503 / UNAVAILABLE reply ("currently experiencing high demand"). 429 is a quota limit, not an overload."""
+    if _status(exc) == 503:
+        return True
+    return _status(exc) is None and not _is_timeout(exc) and any(w in str(exc).lower() for w in OVERLOAD_WORDS)
+
+
 def _retryable(exc: BaseException) -> bool:
-    if isinstance(exc, (watchdog.WatchdogError, costs.SpendCapReached, costs.GeminiCapReached, GeminiError)):
+    if isinstance(exc, STOPS):
         return False
     status = _status(exc)
     if status is not None:
         return status == 429 or status >= 500
     name = type(exc).__name__
-    return "Timeout" in name or "Connection" in name or isinstance(exc, (TimeoutError, ConnectionError))
+    return _is_timeout(exc) or "Connection" in name or isinstance(exc, ConnectionError)
+
+
+def retry_after_s(exc: BaseException) -> float | None:
+    """The server's Retry-After (`retry-after-ms` or `retry-after` seconds) on an HTTP error, if any."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    if headers is None:
+        return None
+    try:
+        if headers.get("retry-after-ms") is not None:
+            return float(headers["retry-after-ms"]) / 1000
+        if headers.get("retry-after") is not None:
+            return float(headers["retry-after"])
+    except (TypeError, ValueError):
+        return None  # an HTTP date: treated as "no hint", our own capped backoff applies
+    return None
+
+
+@dataclass
+class CallStats:
+    """What one or more calls for a candidate ran into (for the fallback decision and the report)."""
+
+    attempts: int = 0
+    overloads: int = 0
+    timeouts: int = 0
+    errors: list[str] = field(default_factory=list)
 
 
 class GeminiClient:
@@ -118,9 +170,10 @@ class GeminiClient:
         ledger: sessionmaker[Session],
         app: AppConfig,
         sdk: Any | None = None,
-        max_attempts: int = 3,
+        max_attempts: int | None = None,
         backoff_s: float = 2.0,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if sdk is None:
             if not api_key:
@@ -129,14 +182,27 @@ class GeminiClient:
             from google.genai import types
 
             sdk = genai.Client(
-                api_key=api_key, http_options=types.HttpOptions(timeout=int(app.gemini.timeout_s * 1000))
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    timeout=int(app.gemini.call_limit_s * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),  # no SDK retries: only _call retries
+                ),
             )
         self.sdk = sdk
         self.ledger = ledger
         self.app = app
-        self.max_attempts = max_attempts
+        self.max_attempts = max_attempts or app.gemini.max_attempts
         self.backoff_s = backoff_s
         self.sleep = sleep
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._inflight_usd = 0.0  # estimates of calls in flight (parallel watch): counted by the cap check
+
+    @property
+    def fallback_model(self) -> str | None:
+        """The fallback judge, when configured and priced (never a Flash-Lite model: config refuses one)."""
+        m = self.app.gemini.fallback_model
+        return m if m and self.app.model_priced(m) else None
 
     @classmethod
     def from_settings(cls, settings: Settings, ledger: sessionmaker[Session], **kwargs: Any) -> GeminiClient:
@@ -149,35 +215,31 @@ class GeminiClient:
 
     # ----------------------------------------------------------------------------------------------
 
-    def _retrying(self) -> Retrying:
-        return Retrying(
-            retry=retry_if_exception(_retryable),
-            stop=stop_after_attempt(self.max_attempts),
-            wait=wait_exponential(multiplier=self.backoff_s, max=30),
-            sleep=self.sleep,
-            reraise=True,
-        )
-
     def estimate_usd(self, model: str, input_tokens: int, output_tokens: int = OUTPUT_ESTIMATE_TOKENS) -> float:
         return costs.price_usd(self.app, model, input_tokens, "input_tokens") + costs.price_usd(
             self.app, model, output_tokens, "output_tokens"
         )
 
-    def upload(self, path: Path, duration_s: float) -> VideoInput:
-        """Files API upload (for inputs too big to send inline); waits until it is ACTIVE. Delete it after use."""
+    def upload(self, path: Path, duration_s: float, *, deadline: float | None = None) -> VideoInput:
+        """Files API upload (for inputs too big to send inline); waits until it is ACTIVE, at most
+        UPLOAD_MAX_WAIT_S or until `deadline` (monotonic). Delete it after use."""
         watchdog.check()
-        f = self._call(lambda: self.sdk.files.upload(file=str(path), config={"mime_type": "video/mp4"}))
-        waited = 0.0
+        f = self._call(lambda _t: self.sdk.files.upload(file=str(path), config={"mime_type": "video/mp4"}),
+                       deadline=deadline)  # fmt: skip
+        give_up = self.clock() + UPLOAD_MAX_WAIT_S
+        if deadline is not None:
+            give_up = min(give_up, deadline)
         while getattr(getattr(f, "state", None), "name", str(getattr(f, "state", ""))) != "ACTIVE":
             state = getattr(getattr(f, "state", None), "name", "")
             if state == "FAILED":
                 raise GeminiError(f"Gemini could not process the uploaded video ({path.name})")
-            if waited >= UPLOAD_MAX_WAIT_S:
-                raise GeminiError(f"uploaded video not ready after {UPLOAD_MAX_WAIT_S:.0f}s")
+            if self.clock() + UPLOAD_POLL_S >= give_up:
+                self.delete(VideoInput(duration_s=duration_s, file_name=str(f.name)))
+                raise GeminiError("timeout: uploaded video not ready in time")
             watchdog.check()
             self.sleep(UPLOAD_POLL_S)
-            waited += UPLOAD_POLL_S
-            f = self._call(functools.partial(self.sdk.files.get, name=f.name))
+            name = f.name
+            f = self._call(lambda _t, n=name: self.sdk.files.get(name=n), deadline=deadline)
         return VideoInput(duration_s=duration_s, uri=str(f.uri), file_name=str(f.name))
 
     def delete(self, video: VideoInput) -> None:
@@ -204,27 +266,68 @@ class GeminiClient:
         part.video_metadata = types.VideoMetadata(fps=fps)
         part.media_resolution = types.PartMediaResolution(level=level)
         resp = self._call(
-            lambda: self.sdk.models.count_tokens(
+            lambda _t: self.sdk.models.count_tokens(
                 model=model, contents=[types.Content(role="user", parts=[part, types.Part(text=prompt)])]
             )
         )
         return int(getattr(resp, "total_tokens", 0) or 0)
 
-    def _call(self, fn: Callable[[], Any]) -> Any:
-        """Retries transient failures. What still fails after the retries becomes a GeminiError, so watch and skim
-        drop just that candidate or chunk; cap and watchdog stops pass through and end the run."""
-        try:
-            for attempt in self._retrying():
-                with attempt:
-                    watchdog.check()
-                    return fn()
-        except (GeminiError, watchdog.WatchdogError, costs.SpendCapReached, costs.GeminiCapReached):
-            raise
-        except Exception as exc:  # noqa: BLE001 - SDK and transport errors (timeouts, 4xx/5xx) after the retries
-            status = _status(exc)
-            detail = f"{type(exc).__name__}{f' {status}' if status is not None else ''}"
-            raise GeminiError(f"Gemini call failed after {self.max_attempts} attempt(s): {detail}") from exc
-        raise GeminiError("unreachable")  # pragma: no cover
+    def _call(
+        self,
+        fn: Callable[[float], Any],
+        *,
+        deadline: float | None = None,
+        stats: CallStats | None = None,
+        stop_after_overloads: int | None = None,
+    ) -> Any:
+        """Run `fn(seconds_left)` with our retries only. Ends by `gemini.call_limit_s` or `deadline` (monotonic),
+        whichever is first, waits included. What still fails becomes a GeminiError (watch and skim drop just that
+        candidate or chunk); cap and watchdog stops pass through and end the run. `stop_after_overloads`: give up
+        after that many overloaded replies (`stats.overloads` counts across calls), so the caller can fall back."""
+        g = self.app.gemini
+        stats = stats if stats is not None else CallStats()
+        end = self.clock() + g.call_limit_s
+        if deadline is not None:
+            end = min(end, deadline)
+        attempt = 0
+        why = "no time left"
+        last: BaseException | None = None
+        while attempt < self.max_attempts:
+            watchdog.check()
+            left = end - self.clock()
+            if left < 1.0:
+                why = "timeout: no time left"
+                break
+            attempt += 1
+            stats.attempts += 1
+            try:
+                return fn(left)
+            except STOPS:
+                raise
+            except Exception as exc:  # noqa: BLE001 - SDK and transport errors
+                last = exc
+                status = _status(exc)
+                why = f"{type(exc).__name__}{f' {status}' if status is not None else ''}"
+                stats.errors.append(why)
+                if _is_timeout(exc):
+                    stats.timeouts += 1
+                    why = f"timeout: {why}"
+                elif _is_overload(exc):
+                    stats.overloads += 1
+                    why = f"overloaded: {why}"
+                if not _retryable(exc) or attempt >= self.max_attempts:
+                    break
+                if stop_after_overloads is not None and stats.overloads >= stop_after_overloads:
+                    break
+                hint = retry_after_s(exc)
+                if hint is not None and hint > g.max_retry_after_s:
+                    why += f" (server asked to wait {hint:.0f}s, over {g.max_retry_after_s:.0f}s)"
+                    break
+                wait = hint if hint is not None else min(self.backoff_s * 2 ** (attempt - 1), g.backoff_max_s)
+                if self.clock() + wait >= end - 1.0:
+                    break
+                self.sleep(wait)
+        raise GeminiError(f"Gemini call failed after {attempt} attempt(s): {why}") from last
 
     def generate_json(
         self,
@@ -236,13 +339,41 @@ class GeminiClient:
         schema: dict[str, Any],
         fps: float,
         resolution: str,
+        deadline: float | None = None,
+        stats: CallStats | None = None,
+        stop_after_overloads: int | None = None,
     ) -> GeminiResult:
-        """One structured call: video (+ its audio) and a text prompt, JSON forced by `schema`."""
+        """One structured call: video (+ its audio) and a text prompt, JSON forced by `schema`. The cap check counts
+        the estimates of calls still in flight (parallel watch), so parallel calls cannot pass a cap together."""
         estimate = estimate_input_tokens(
             video.duration_s, fps=fps, resolution=resolution, prompt_chars=len(prompt) + len(system)
         )
-        with session_scope(self.ledger) as s:
-            costs.gemini_guard(s, self.app, estimate_usd=self.estimate_usd(model, estimate))
+        est_usd = self.estimate_usd(model, estimate)
+        with self._lock:
+            with session_scope(self.ledger) as s:
+                costs.gemini_guard(s, self.app, estimate_usd=est_usd + self._inflight_usd)
+            self._inflight_usd += est_usd
+        try:
+            return self._generate(model, video, system, prompt, schema, fps, resolution, estimate, deadline, stats,
+                                  stop_after_overloads)  # fmt: skip
+        finally:
+            with self._lock:
+                self._inflight_usd -= est_usd
+
+    def _generate(
+        self,
+        model: str,
+        video: VideoInput,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        fps: float,
+        resolution: str,
+        estimate: int,
+        deadline: float | None,
+        stats: CallStats | None,
+        stop_after_overloads: int | None,
+    ) -> GeminiResult:
         body: dict[str, Any] = {
             "model": model,
             "system_instruction": system,
@@ -255,13 +386,16 @@ class GeminiClient:
             "store": False,
         }
         t0 = time.monotonic()
-        interaction = self._call(lambda: self.sdk.interactions.create(**body))
+        interaction = self._call(
+            lambda left: self.sdk.interactions.create(**body, timeout=left),
+            deadline=deadline, stats=stats, stop_after_overloads=stop_after_overloads,
+        )  # fmt: skip
         elapsed = time.monotonic() - t0
         usage = getattr(interaction, "usage", None)
         tin = int(getattr(usage, "total_input_tokens", 0) or 0)
         tout = int(getattr(usage, "total_output_tokens", 0) or 0)
         tthought = int(getattr(usage, "total_thought_tokens", 0) or 0)
-        with session_scope(self.ledger) as s:  # recorded before parsing: a bad answer still cost money
+        with self._lock, session_scope(self.ledger) as s:  # recorded before parsing: a bad answer still cost money
             costs.record(s, self.app, SERVICE, model, tin, "input_tokens")
             costs.record(s, self.app, SERVICE, model, tout + tthought, "output_tokens")
         status = str(getattr(interaction, "status", "completed") or "completed")
