@@ -115,7 +115,7 @@ healthy), the compliance-reviewer subagent on the whole repo, and a summary of a
 ## Phase 3 — Live readiness (one session, on the Mac)
 
 First put one real source video in (a file the campaign supplied, or any clip you are allowed to use for testing) `tests/fixtures/local/` (git-ignored) and register the campaign with
-`uv run cf campaign add --from-json campaigns/dylan-page-gta6.json`. Set `PUBLISH_MODE=private` in `.env` yourself.
+`uv run cf campaign add --from-json campaigns/<slug>.json`. Set `PUBLISH_MODE=private` in `.env` yourself.
 
 ```
 Do Phase 3 in docs/TASKS.md. Start with P3.1: run scripts/bench_render.py on tests/fixtures/local/*, then tune
