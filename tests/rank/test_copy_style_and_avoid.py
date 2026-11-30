@@ -39,13 +39,16 @@ def test_style_notes_in_brief_and_prompt_names_no_campaign():
     assert f"Style for this campaign: {STYLE}" in brief
     assert "Style for this campaign" not in campaign_brief(campaign_in())  # optional
     prompt = load_prompt("clip_copy")
-    assert prompt.version == "3"
+    assert prompt.version == "4"
     text = (prompt.system + prompt.user).lower()
     for name in _campaign_words():
         assert name not in text, name  # the prompt is campaign-generic: no campaign's name, channel or tag
     assert "two to four relevant hashtags" in prompt.system
     assert "nothing misleading" in prompt.system.lower()
     assert "no engagement bait" in prompt.system.lower()
+    # Invariant 2: the model never writes the disclosure or the required tags; the system adds both.
+    assert 'Do not write "#ad", "ad", "sponsored" or any other disclosure' in prompt.system
+    assert "do not write the campaign's required tags" in prompt.system
 
 
 def test_style_notes_are_escaped_in_brief():

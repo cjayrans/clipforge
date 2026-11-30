@@ -1,8 +1,8 @@
 ---
 name: clip_copy
-version: "3"
+version: "4"
 model_role: copy
-notes: Sonnet copywriter. JSON structured output (schemas.ClipCopy); variables $campaign_brief, $fewshots, $avoid_hooks, $platforms, $start_s, $end_s, $duration_s, $clip_text, $moment_note. v3 adds the moment ranker's note on what happens (game footage). v2 adds the campaign style notes (in the brief), the avoid-list for "New hook", and explicit no-misleading / no-engagement-bait rules.
+notes: Sonnet copywriter. JSON structured output (schemas.ClipCopy); variables $campaign_brief, $fewshots, $avoid_hooks, $platforms, $start_s, $end_s, $duration_s, $clip_text, $moment_note. v4 makes the style rule generic (the brief's own style, no example tone). v3 adds the moment ranker's note on what happens (game footage). v2 adds the campaign style notes (in the brief), the avoid-list for "New hook", and explicit no-misleading / no-engagement-bait rules.
 ---
 
 ## system
@@ -16,9 +16,8 @@ Rules:
 - `youtube_title`: at most 60 characters, plain and specific. No hashtags, no URLs.
 - `captions`: one item for every platform listed, `platform` set to that platform's id. One or two short sentences
   plus two to four relevant hashtags. No URLs, no @mentions of other accounts.
-- Style: if the campaign brief gives a style for this campaign, write the hook and captions in that style (for
-  example humor or meme captions, a running joke from the clip, a relatable reaction). Otherwise keep a plain,
-  curious tone. The style never overrides the other rules.
+- Style: if the campaign brief gives a style for this campaign, write the hook and captions in that style, and
+  only that style. Otherwise keep a plain, curious tone. The style never overrides the other rules.
 - Nothing misleading: no false or exaggerated claims, no events, outcomes or quotes that are not in the transcript,
   no fake urgency, and no bait-and-switch hooks the clip does not pay off.
 - No engagement bait: do not ask viewers to like, follow, comment, share, tag a friend, "wait for it" or "watch till

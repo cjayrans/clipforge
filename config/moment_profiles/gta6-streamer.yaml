@@ -1,4 +1,6 @@
-# Moment profile for streamer-VOD GTA 6 campaigns (any streamer). Loaded by clipforge.rank.profile.
+# Moment profile for any streamer-VOD GTA 6 campaign. Loaded by clipforge.rank.profile. Nothing here may be specific
+# to one streamer or campaign: per-streamer tone, humor, tags and audience go in that campaign's JSON
+# (copy_style_notes, rules_notes, required_caption_tags), which reaches every prompt through the campaign brief.
 # Sources: docs/research/clipping-gta6-moment-types.md (launch-week evidence, 24 Nov 2026) and the moments-v2 brief
 # (26 Nov 2026): platforms rank short video on watch time, completion, rewatches and sends; viral clips evoke
 # high-arousal emotion; most drop-off is in the first 3 seconds. Weights and thresholds are starting guesses, not
@@ -12,7 +14,7 @@ ranker_notes: >-
   The footage is a streamer playing GTA 6 (Grand Theft Auto VI), usually with a face cam and live chat. The biggest
   on-screen moment is rarely the clip; what the streamer does with it often is. Quiet or deadpan moments count when
   they land. A stranger scrolling past must get what is happening in the first 3 seconds, with no knowledge of the
-  stream. English-language moments travel best.
+  stream.
 
 # The catalogue: examples of what good looks like, NOT a list of allowed moments. Any moment that scores well on the
 # rubric is valid and uses archetype `other` when nothing here fits.
@@ -32,7 +34,7 @@ archetypes:
     description: An NPC does something unscripted, odd or funny and the streamer calls it out.
     examples:
       - an NPC refusing to drop a selfie stick
-      - an NPC holding your necklace until you pay
+      - an NPC who keeps following the streamer around
     signs:
       - '"look at this guy", "is he serious"'
       - the streamer repeating what the NPC did, in disbelief
@@ -67,18 +69,18 @@ archetypes:
     copy_hint: A "secret / hidden" framing is fine for the hook and captions.
   - id: bit
     label: Roleplay or deadpan bit that lands
-    description: The streamer's own humor (e.g. negotiating like a loan shark), and the joke makes sense without
-      earlier context.
+    description: The streamer's own deadpan or roleplay bit, and the joke makes sense without earlier context.
     examples:
-      - negotiating with an NPC like a loan shark
+      - the streamer playing a character with an NPC and staying in it
+      - a deadpan remark on something absurd
     signs:
       - chat reacts
-      - he cracks, or holds a straight face for a beat
+      - the streamer cracks, or holds a straight face for a beat
   - id: chat_interplay
     label: Chat interplay
     description: Chat and the streamer play off each other at the worst possible moment.
     examples:
-      - chat warns and he ignores it
+      - chat warns and the streamer ignores it
       - bad advice from chat
       - a chat message at the worst moment
     signs:

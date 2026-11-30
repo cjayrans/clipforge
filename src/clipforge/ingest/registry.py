@@ -103,6 +103,26 @@ def load_campaign_json(path: Path | str) -> CampaignIn:
         raise RegistryError(f"{p} does not match schemas.CampaignIn:\n" + "\n".join(lines)) from exc
 
 
+def apply_campaign_defaults(campaign: CampaignIn, settings: Settings) -> CampaignIn:
+    """Config defaults for fields the campaign JSON left unset, applied before validation and saving.
+
+    - `moment_profile`: a game campaign (`content_kind: game`) with none gets
+      `settings.app.default_moment_profiles[footage_mode]` (default: streamer_stream -> gta6-streamer), so a new
+      streamer campaign uses the moment ranker without per-campaign setup. A talk campaign keeps the transcript-window
+      ranker: the profiles describe game footage. An explicit moment_profile always wins.
+    """
+    if campaign.moment_profile is not None or campaign.content_kind != "game":
+        return campaign
+    default = settings.app.default_moment_profiles.get(campaign.footage_mode)
+    if default is None:
+        return campaign
+    console.print(
+        f"moment_profile not set: using {default} (default for footage_mode {campaign.footage_mode}, "
+        "config default_moment_profiles)"
+    )
+    return CampaignIn.model_validate({**campaign.model_dump(), "moment_profile": default})
+
+
 def validate_campaign_setup(campaign: CampaignIn, settings: Settings) -> None:
     """Checks that need config or files, run before a campaign is saved, so a bad JSON fails at `cf campaign add`
     instead of at render or publish time.
@@ -187,7 +207,7 @@ def upsert_campaign(
 
 def add_campaign_from_json(session: Session, settings: Settings, path: Path | str) -> CampaignRow:
     """`cf campaign add --from-json`: validate against CampaignIn, upsert by slug, register its `source_urls`."""
-    campaign = load_campaign_json(path)
+    campaign = apply_campaign_defaults(load_campaign_json(path), settings)
     validate_campaign_setup(campaign, settings)
     row, created = upsert_campaign(session, campaign)
     verb = "registered" if created else "updated"

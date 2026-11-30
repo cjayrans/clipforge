@@ -85,7 +85,9 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
   JSON may call it `required_caption_tags`: text every caption ends with, hashtags or a link); `copy_style_notes`
   (tone for the copy prompt); `stream_channels` (Twitch logins whose VODs/clips may be downloaded);
   `max_source_minutes` (download only the first N minutes of a stream source); `moment_profile` (name of a file in
-  `config/moment_profiles/`: switches ranking to the moment ranker, §4.3).
+  `config/moment_profiles/`: switches ranking to the moment ranker, §4.3). `apply_campaign_defaults` fills an unset
+  `moment_profile` on a game campaign from config `default_moment_profiles[footage_mode]` (default `streamer_stream`
+  -> `gta6-streamer`) before validation; talk campaigns keep the transcript-window ranker.
 - `download.py`: only `sources` rows. Handlers by host: Google Drive (`gdown`), Dropbox (`?dl=1`), direct HTTP; Twitch VOD/clip
   (`yt-dlp`) only when the source's campaign has `allow_stream_download=true`; with `stream_channels` the metadata is
   read first and a video from another channel (or a VOD still live) is refused before any media is fetched; with

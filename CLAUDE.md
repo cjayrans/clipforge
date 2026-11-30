@@ -21,9 +21,12 @@ note in your summary, because four parallel branches depend on it.
 
 ## Niche and sources
 
-- First niche: GTA 6 (launched 19 Nov 2026). Campaigns on Content Rewards mostly clip named streamers. First campaigns:
-  Dylan Page GTA VI Marathon (`campaigns/dylan-page-gta6.json`), then AsianJeff (`campaigns/asianjeff-gta6.json`).
-  Screening rules and evidence are in `docs/CAMPAIGNS.md`. Talk-format campaigns are the fallback.
+- First niche: GTA 6 (launched 19 Nov 2026). Campaigns on Content Rewards mostly clip named streamers. Each campaign is
+  one `campaigns/<slug>.json` (plus assets); screening rules, evidence and the current campaigns are in
+  `docs/CAMPAIGNS.md`. Talk-format campaigns are the fallback.
+- Generic code only: nothing in `src/`, `config/` or `prompts/` may name or special-case a streamer, campaign, agency
+  or channel (`tests/test_no_campaign_hardcoding.py`). Per-streamer style, tags, overlays, facecam boxes and humor go
+  in the campaign JSON (`copy_style_notes`, `required_caption_tags`, `overlay`, `facecam_box`, `rules_notes`).
 - Footage priority: (1) files or links the campaign supplies (Drive, Dropbox, direct), (2) Twitch VODs/clips via yt-dlp only when
   `allow_stream_download` is true on the campaign (set from the rules, never assumed), (3) files Carson drops in `inbox/`.
   Never download from YouTube, Kick or any other platform, even if registered: refuse and alert. Footage is licensed to Carson
