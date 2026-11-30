@@ -45,6 +45,7 @@ CR_AUTOMATION_HALTED = "cr_automation_halted"  # CAPTCHA, login prompt or unexpe
 CR_SUBMIT_FAILED = "cr_submit_failed"  # submit by hand
 CAMPAIGN_PAUSED = "campaign_paused"  # a rule we cannot support was found after joining
 NO_NEW_FOOTAGE = "no_new_footage"
+GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
 
 _URL_QUERY_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s?#]+)\?[^\s#]*", re.IGNORECASE)
 

@@ -81,11 +81,30 @@ class GeminiCapReached(RuntimeError):
         )
 
 
+class GeminiFreeTier(GeminiCapReached):
+    """Gemini said the key is on the Free Tier. Free Tier inputs may be used to improve Google's products, which
+    licensed campaign footage must never be, so all Gemini work stops for the rest of the night (flag
+    `GEMINI_FREE_TIER_FLAG`, dated by the operator-tz night) and the operator is alerted once."""
+
+    def __init__(self, detail: str) -> None:
+        self.scope = "night"
+        self.spent_usd = 0.0
+        self.estimate_usd = 0.0
+        self.cap_usd = 0.0
+        self.detail = detail
+        RuntimeError.__init__(
+            self,
+            "Gemini key is on the Free Tier: all Gemini work stopped for tonight. Enable billing on the key's "
+            f"Google project. Gemini said: {detail}"[:900],
+        )
+
+
 class UnknownPrice(KeyError):
     pass
 
 
 GEMINI_SERVICE = "gemini"
+GEMINI_FREE_TIER_FLAG = "gemini_free_tier"  # value: the operator-tz night (YYYY-MM-DD) it was seen
 
 
 @dataclass(frozen=True)
@@ -235,6 +254,25 @@ def day_start_utc(now: datetime, tz: ZoneInfo) -> datetime:
     return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
 
 
+def night_key(now: datetime, tz: ZoneInfo) -> str:
+    """The operator-tz date a Gemini night belongs to (the same night as `day_start_utc`)."""
+    return now.astimezone(tz).date().isoformat()
+
+
+def mark_gemini_free_tier(session: Session, app: AppConfig, *, now: datetime | None = None) -> bool:
+    """Stop Gemini for the rest of tonight. Returns True the first time tonight (the caller alerts once)."""
+    key = night_key(now or utcnow(), app.tz)
+    flag = session.get(FlagRow, GEMINI_FREE_TIER_FLAG)
+    if flag is not None and flag.value == key:
+        return False
+    if flag is None:
+        session.add(FlagRow(key=GEMINI_FREE_TIER_FLAG, value=key))
+    else:
+        flag.value = key
+    session.flush()
+    return True
+
+
 def gemini_spend(session: Session, *, source_id: int | None = None, since: datetime | None = None) -> float:
     """USD recorded for Gemini, for one source and/or since a time."""
     query = select(func.coalesce(func.sum(CostRow.usd), 0.0)).where(CostRow.service == GEMINI_SERVICE)
@@ -250,6 +288,9 @@ def gemini_guard(session: Session, app: AppConfig, *, estimate_usd: float, now: 
     call's estimated cost added (COMPLIANCE #17). Returns tonight's Gemini spend so far."""
     now = now or utcnow()
     guard(session, app, now=now)
+    flag = session.get(FlagRow, GEMINI_FREE_TIER_FLAG)
+    if flag is not None and flag.value == night_key(now, app.tz):
+        raise GeminiFreeTier("seen earlier tonight")
     night = gemini_spend(session, since=day_start_utc(now, app.tz))
     if night + estimate_usd > app.gemini.per_night_cap_usd:
         raise GeminiCapReached("night", night, estimate_usd, app.gemini.per_night_cap_usd)

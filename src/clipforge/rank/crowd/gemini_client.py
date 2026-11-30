@@ -24,6 +24,7 @@ COMPLIANCE #17); afterwards the real usage is recorded. `count_tokens` confirms 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import threading
@@ -39,6 +40,7 @@ from clipforge import costs
 from clipforge.config import AppConfig, Settings
 from clipforge.db import session_scope
 from clipforge.ingest import watchdog
+from clipforge.review import alerts
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +114,28 @@ STOPS: tuple[type[BaseException], ...] = (
     costs.GeminiCapReached,
 )
 OVERLOAD_WORDS = ("overloaded", "high demand", "unavailable")
+
+
+FREE_TIER_ENTITY = "gemini"
+
+
+def error_text(exc: BaseException) -> str:
+    """Everything an SDK error says: its message, body and the reply text (the quota reason is often only there)."""
+    parts = [str(exc)]
+    for name in ("message", "body"):
+        value = getattr(exc, name, None)
+        if value:
+            parts.append(str(value))
+    response = getattr(exc, "response", None)
+    if response is not None:
+        with contextlib.suppress(Exception):  # a streamed or closed response has no text
+            parts.append(str(response.text))
+    return " ".join(parts)
+
+
+def is_free_tier(exc: BaseException) -> bool:
+    """Gemini names the Free Tier in its quota errors ("limit: 20 requests per day on Free Tier")."""
+    return "free tier" in error_text(exc).lower()
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -305,6 +329,8 @@ class GeminiClient:
             except STOPS:
                 raise
             except Exception as exc:  # noqa: BLE001 - SDK and transport errors
+                if is_free_tier(exc):
+                    self._stop_free_tier(exc)
                 last = exc
                 status = _status(exc)
                 why = f"{type(exc).__name__}{f' {status}' if status is not None else ''}"
@@ -328,6 +354,31 @@ class GeminiClient:
                     break
                 self.sleep(wait)
         raise GeminiError(f"Gemini call failed after {attempt} attempt(s): {why}") from last
+
+    def stopped_tonight(self) -> str | None:
+        """Why Gemini is already stopped for tonight (Free Tier key seen), else None: checked before any media work."""
+        try:
+            with session_scope(self.ledger) as s:
+                costs.gemini_guard(s, self.app, estimate_usd=0.0)
+        except costs.GeminiCapReached as exc:
+            return str(exc) if exc.scope == "night" else None
+        except (costs.SpendCapReached, costs.SourceSpendCapReached):
+            return None  # the paid call itself raises these and ends the run as before
+        return None
+
+    def _stop_free_tier(self, exc: BaseException) -> None:
+        """Free Tier key: flag tonight (every later Gemini call is refused by `costs.gemini_guard`), alert once, and
+        raise `GeminiFreeTier`, which stops the skim, the watch stage and the night like the Gemini night cap."""
+        detail = " ".join(error_text(exc).split())[:400]
+        with self._lock, session_scope(self.ledger) as s:
+            if costs.mark_gemini_free_tier(s, self.app):
+                alerts.raise_alert(
+                    s, alerts.GEMINI_FREE_TIER, FREE_TIER_ENTITY,
+                    "Gemini key is on the Free Tier: all Gemini work is stopped for tonight (Free Tier inputs may be "
+                    "used to improve Google's products; licensed footage must not be sent). Enable billing on the "
+                    f"key's Google project. Gemini said: {detail}",
+                )  # fmt: skip
+        raise costs.GeminiFreeTier(detail) from exc
 
     def generate_json(
         self,

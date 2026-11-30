@@ -243,7 +243,11 @@ def find_moments(
     run.stage_s["crowd"] = time.monotonic() - t0
 
     t0 = time.monotonic()
-    if profile.watch.skim_max_candidates > 0 and client.app.gemini.skim_enabled:
+    stopped_tonight = client.stopped_tonight()
+    if stopped_tonight:
+        run.stopped = stopped_tonight
+        log.warning("crowd finder: Gemini is stopped for tonight: %s", stopped_tonight)
+    elif profile.watch.skim_max_candidates > 0 and client.app.gemini.skim_enabled:
         with costs.stage("skim"):
             run.skim = skim_vod(client, src=src, duration_s=duration_s, profile=profile, scratch=scratch, runner=runner)
         if run.skim.stopped:
@@ -262,9 +266,13 @@ def find_moments(
 
     t0 = time.monotonic()
     prompt = load_prompt(WATCH_PROMPT)
-    with costs.stage("watch"):
-        watched = _watch_all(client, crowd, run, src=src, duration_s=duration_s, campaign=campaign, profile=profile,
-                             prompt=prompt, scratch=scratch, runner=runner)  # fmt: skip
+    if stopped_tonight or run.skim.stop_scope == "night":  # Gemini stopped for tonight (night cap, Free Tier)
+        log.warning("watch: skipped, %s", run.stopped)
+        watched: list[Watched] = []
+    else:
+        with costs.stage("watch"):
+            watched = _watch_all(client, crowd, run, src=src, duration_s=duration_s, campaign=campaign, profile=profile,
+                                 prompt=prompt, scratch=scratch, runner=runner)  # fmt: skip
     for w in watched:
         run.watched.append(w)
         if w.dropped and w.dropped.startswith(("gemini:", "media:", WATCH_TIMEOUT)):

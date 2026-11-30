@@ -36,6 +36,7 @@ class SkimOutcome:
     chunks: int = 0
     failed: list[str] = field(default_factory=list)
     stopped: str | None = None
+    stop_scope: str | None = None  # "night" (night cap, Free Tier key) also stops the watch stage
     tokens_in: int = 0
     tokens_out: int = 0
     seconds: float = 0.0
@@ -140,6 +141,7 @@ def skim_vod(
                 )  # fmt: skip
             except costs.GeminiCapReached as exc:
                 out.stopped = str(exc)
+                out.stop_scope = exc.scope
                 break
             except GeminiError as exc:
                 out.failed.append(f"{a:.0f}-{b:.0f}s: {exc}")
