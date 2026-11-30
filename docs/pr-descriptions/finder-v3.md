@@ -127,15 +127,22 @@ Full notes in `docs/research/gemini-video-verified.md`.
   - **Decided (Carson, 2026-11-28):** BrettLiftsXP ($2/1K TikTok, 77 % left) was skipped only because its page
     gives no Twitch login and points to a "Requirement Doc". Both are details shown after joining. Such rules now pass
     through to the join (see "Rules checked after joining" below).
-- **Boeshi source 2: ran, no moments: the Gemini key is on the Free Tier.** Full report:
+- **Boeshi source 2: 8 moments, 7 of them overlap real viewer clips.** Full report:
   [finder-v3-source2-dryrun.md](finder-v3-source2-dryrun.md).
-  - The judge `gemini-3.8-flash` returned 429 "limit: 20 requests per day on Free Tier". The fallback
-    `gemini-3.6-flash` returned 503 "high demand". All 52 candidates were dropped (81 viewer clips found, 12 skim
-    candidates).
-  - Free Tier inputs may be used to train Google's models. The plan requires a paid project for licensed footage.
-    **No more Gemini runs until the key's project has billing.**
-  - The run finished on its own in 99 min (skim 57.5 min, watch 28.9 min). Ledger estimate $0.32 (skim only),
-    mirrored. Google charged $0 on the Free Tier.
+  - Run 4 ran on the Tier 1 key: 55 candidates (40 from 97 viewer clips, 15 from the skim), all judged by
+    `gemini-3.8-flash`, with no overloads.
+  - Drops: skip rules 32, below min score 8, window 2, watch_timeout 1.
+  - Top two: a turkey flies into the ambulance (1:47:19) and a tiger killed at 1 HP (4:16:49).
+  - $0.80 (skim $0.32, watch $0.48). 104 min: download 11, skim 53, watch 39.
+  - Run 3 failed on a Free Tier key: 429 "20 requests per day on Free Tier". Fixed by billing, and by the stop below.
+  - Known gap: the 6-min candidate limit doesn't cover the window cut, and the HTTP timeout is per read. One
+    candidate took 456 s. The 60-min stage limit held.
+
+### Free Tier stop
+
+A Gemini error that names the Free Tier stops all Gemini work until the next night (flag `gemini_free_tier`,
+dated by the operator-tz night). The operator gets one `gemini_free_tier` alert. Later sources that night cut
+nothing and send nothing. COMPLIANCE #17 notes it. Tests: `tests/rank/crowd/test_free_tier.py`.
 
 ### Gemini overload handling (after run 2 hung for 30 h)
 
@@ -159,12 +166,12 @@ Full notes in `docs/research/gemini-video-verified.md`.
 
 ## Before turning it on (your steps)
 
-1. `.env`: add `GEMINI_API_KEY` from a project **with billing** (Tier 1; the current key is Free Tier: 20 judge requests a day, and its prompts may train Google's models), plus
+1. `.env`: add `GEMINI_API_KEY` from a project **with billing** (done 2026-11-30, Tier 1), plus
    `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, which go-live detection, viewer clips and VOD lookup all need.
 2. `config/clipforge.yaml` (git-ignored, not edited): copy from `config/clipforge.example.yaml`:
    - `monthly_api_cap_usd: 50` and `per_source_cap_usd: 3.00`;
    - the two Gemini price lines;
-   - youtube in `gaming-1.platforms` (connect the channel in Upload-Post first);
+   - youtube in `gaming-1.platforms` (connected 2026-11-30); then `cf campaign add --from-json campaigns/boeshi-gta6.json` so Boeshi's youtube platform reaches the DB;
    - `account_sets.gaming-1.facts` (tier-1 %, engagement %, followers: until set, audience rules are unclear);
    - the `discovery`, `crweb`, `chat`, `gemini` sections.
 3. `make cr-login`, open http://localhost:6080/vnc.html, log in by hand, and close the window.

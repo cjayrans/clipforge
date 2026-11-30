@@ -264,6 +264,13 @@ def watch_section(run: FinderRun) -> list[str]:
     )
     for reason, n in errs.most_common(8):
         out.append(f"  - {n} x {md(reason)[:160]}")
+    gates = Counter(
+        w.dropped.split(" (", 1)[0]
+        for w in run.watched
+        if w.dropped and w.dropped.split(":", 1)[0] in ("skip_rules", "window", "min_score")
+    )
+    for reason, n in gates.most_common(12):
+        out.append(f"  - {n} x {md(reason)[:120]}")
     return out
 
 
