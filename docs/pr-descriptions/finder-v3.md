@@ -127,26 +127,39 @@ Full notes in `docs/research/gemini-video-verified.md`.
   - **Decided (Carson, 2026-11-28):** BrettLiftsXP ($2/1K TikTok, 77 % left) was skipped only because its page
     gives no Twitch login and points to a "Requirement Doc". Both are details shown after joining. Such rules now pass
     through to the join (see "Rules checked after joining" below).
-- **Boeshi source 2: NOT RUN.** The container environment has **no `GEMINI_API_KEY` and no
-  `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET`**, so there is no Gemini and no viewer clips. The finder stops with its
-  message before downloading or spending anything (tested). Once you add a paid-project Gemini key and the Twitch app
-  credentials to `.env`, run it from the main checkout:
+- **Boeshi source 2: ran, no moments: the Gemini key is on the Free Tier.** Full report:
+  [finder-v3-source2-dryrun.md](finder-v3-source2-dryrun.md).
+  - The judge `gemini-3.8-flash` returned 429 "limit: 20 requests per day on Free Tier". The fallback
+    `gemini-3.6-flash` returned 503 "high demand". All 52 candidates were dropped (81 viewer clips found, 12 skim
+    candidates).
+  - Free Tier inputs may be used to train Google's models. The plan requires a paid project for licensed footage.
+    **No more Gemini runs until the key's project has billing.**
+  - The run finished on its own in 99 min (skim 57.5 min, watch 28.9 min). Ledger estimate $0.32 (skim only),
+    mirrored. Google charged $0 on the Free Tier.
 
-  ```
-  docker compose -f docker-compose.yml -f <override with image: clipforge:finder-v3> run --rm --no-deps -T \
-    -v ../clipforge-v3/src:/branch/src:ro -v ../clipforge-v3/scripts:/branch/scripts:ro \
-    -v ../clipforge-v3/prompts:/app/prompts:ro -v <scratch>:/shadow -e PYTHONPATH=/branch/src \
-    -e CLIPFORGE_DATA_DIR=/shadow -e CLIPFORGE_CONFIG=/shadow/config.yaml --entrypoint sh worker \
-    -c 'python /branch/scripts/finder_v3_dryrun.py --source 2 --live-db /app/data/clipforge.db --out /shadow/source2.md'
-  ```
+### Gemini overload handling (after run 2 hung for 30 h)
 
-  It works on a copy of the live database and mirrors only the cost rows. The report gives the top 10 with
-  timestamps, what happens, crowd evidence and Gemini's verdict, plus cost and wall time per stage. Expect about $1
-  (capped at $2).
+- Run 2 hung in the SDK's own retry, which slept for the server's Retry-After uncapped
+  (`_gaos/utils/retries.py`). SDK retries are now off (`HttpRetryOptions(attempts=1)`).
+- Our retries only: at most 3 attempts per call; backoff capped at 10 s; a Retry-After over 60 s ends the call.
+  Each call has a hard 120 s limit, waits included, and each candidate has 6 min. tenacity is replaced by a
+  manual loop in `GeminiClient`, because tenacity can't bound waits by a deadline or read Retry-After.
+- Watch runs 4 candidates in parallel (`gemini.watch_parallel`). The VOD cap counts in-flight estimates.
+- Watch stage limit is 60 min (`gemini.watch_stage_limit_s`). Candidates not watched in time are dropped as
+  `watch_timeout`, logged, and the run finishes with what it has.
+- Fallback judge: after 2 overloaded replies, or a timed-out call, the candidate gets one try on
+  `gemini-3.6-flash`. It is stable, takes video input and costs $0.75/$3.75 per M, the same as 3.8 Flash
+  (verified 2026-11-30 on aistudio.google.com/docs/models and /pricing, and with models.list on the key). It is
+  used only when priced. Config refuses a Flash-Lite judge or fallback. The stored gemini record names the model
+  that judged each candidate.
+- Run 3 confirmed it: a 429 asking for 53,600 s was refused at once, and no call or candidate passed its limit.
+- No schema change: the new fields go in the existing `MomentScore.gemini` dict.
+- PR #18 came in with a merge commit (deb494d), not a rebase: the repo's guard hook blocks force-push.
+  `tests/test_no_campaign_hardcoding.py` passes.
 
 ## Before turning it on (your steps)
 
-1. `.env`: add `GEMINI_API_KEY` (paid project only: free-tier prompts train Google's models), plus
+1. `.env`: add `GEMINI_API_KEY` from a project **with billing** (Tier 1; the current key is Free Tier: 20 judge requests a day, and its prompts may train Google's models), plus
    `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`, which go-live detection, viewer clips and VOD lookup all need.
 2. `config/clipforge.yaml` (git-ignored, not edited): copy from `config/clipforge.example.yaml`:
    - `monthly_api_cap_usd: 50` and `per_source_cap_usd: 3.00`;
