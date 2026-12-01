@@ -19,7 +19,12 @@ publish_mode: dry_run       # dry_run | private | live  (env PUBLISH_MODE overri
 account_sets:               # One Upload-Post profile per account set (one niche)
   gaming-1:
     upload_post_user: "gaming-1"
-    platforms: [tiktok, instagram]            # GTA 6 campaigns accept all four; start with these two, add youtube when you set it up, x in week 5
+    platforms: [tiktok, instagram, youtube]   # GTA 6 campaigns accept all four; youtube needs the channel connected in Upload-Post; x in week 5
+    facts:                                    # finder-v3: your own numbers (platform analytics); unknown = rules needing them are 'unclear'
+      tier1_audience_pct: null                # share of viewers in US/UK/CA/AU (%)
+      engagement_rate_pct: null               # (likes + comments + shares) / views (%)
+      followers: {}                           # e.g. {tiktok: 1200, instagram: 800, youtube: 150}
+      as_of: null                             # date you read them
     style_preset: bold-yellow
 
 styles:
@@ -57,9 +62,15 @@ prices:                      # USD; check current pricing pages monthly
   claude-haiku-5-5:  { input_per_mtok: 0.10, output_per_mtok: 0.50 }
   claude-sonnet-5-5: { input_per_mtok: 2.00, output_per_mtok: 10.00 }
   whisper-large-v3-turbo: { per_audio_hour: 0.04 }
+  # Gemini (aistudio.google.com/docs/pricing, read 2026-11-28; Standard paid tier). Thinking tokens bill as output.
+  # gemini-3.8-flash doubles on 2027-01-01 (input 1.50, output 7.50): update this line then.
+  gemini-3.8-flash:      { input_per_mtok: 0.75, output_per_mtok: 3.75 }
+  gemini-3.5-flash-lite: { input_per_mtok: 0.30, output_per_mtok: 2.50 }
+  # Fallback judge when 3.8 Flash is overloaded (read 2026-11-30); same price, same 2027-01-01 doubling.
+  gemini-3.6-flash:      { input_per_mtok: 0.75, output_per_mtok: 3.75 }
 
-monthly_api_cap_usd: 15
-per_source_cap_usd: 1.50     # one VOD (transcribe + content pass + scoring + vision + copy) stops at this
+monthly_api_cap_usd: 50       # finder-v3: Gemini watching adds about $1 per VOD (2026-11-27 decision)
+per_source_cap_usd: 3.00     # one VOD, every service (transcribe + Gemini + copy) stops at this; Gemini alone stops at gemini.per_vod_cap_usd
 min_free_gb: 15              # a download needs the VOD's estimated size plus this much free disk
 
 # Moment profile a game campaign gets when its JSON leaves `moment_profile` unset, by footage_mode. Filled in at
@@ -87,3 +98,54 @@ retention:
   source_days_after_terminal: 7
   clip_days: 30
   backups_keep: 14
+
+# --- finder-v3 -------------------------------------------------------------------------------------------------------
+
+discovery:                     # nightly read of the public Content Rewards discover directory (no login)
+  enabled: true
+  directory_urls: [https://contentrewards.com/c/discover/gtavi]
+  niche_keywords: [gta 6, gta vi, gtavi, gta6, grand theft auto]
+  exclude_title_keywords: [sound campaign, audio campaign, music campaign, logo campaign, "[logo", edits |]
+  min_rate_per_1k: 0.75
+  min_budget_left_pct: 40
+  max_campaigns_checked: 10    # rule extractions (Sonnet) per night
+  page_delay_s: [3, 10]
+  run_at: "22:30"
+  jitter_minutes: 40
+  account_set: gaming-1
+  moment_profile: gta6-streamer
+  rules_model: claude-sonnet-5-5
+
+crweb:                         # browser automation, contentrewards.com only; off until `cf cr inspect` is checked
+  enabled: false
+  delay_s: [4, 15]
+  max_joins_per_night: 1
+  max_joins_per_week: 3
+  min_submit_spacing_s: 90
+  submit_margin_minutes: 4
+
+chat:                          # read-only Twitch chat recording (anonymous IRC, TLS)
+  enabled: true
+  poll_s: 60
+  vod_wait_hours: 6
+  bot_logins: [nightbot, streamelements, moobot, fossabot, streamlabs, wizebot, soundalerts, sery_bot, botrixoficial, kofistreambot]
+
+gemini:
+  judge_model: gemini-3.8-flash
+  skim_model: gemini-3.5-flash-lite
+  per_vod_cap_usd: 2.0
+  per_night_cap_usd: 4.0
+  thinking_level: low
+  judge_fps: 1.0
+  skim_fps: 0.5
+  # Overload limits: the SDK never retries; ours max 3 attempts. Hard limits per call (waits included), per
+  # candidate and for the whole watch stage; unwatched candidates are dropped as watch_timeout.
+  call_limit_s: 120
+  max_attempts: 3
+  backoff_max_s: 10
+  max_retry_after_s: 60
+  candidate_limit_s: 360
+  watch_parallel: 4
+  watch_stage_limit_s: 3600
+  fallback_model: gemini-3.6-flash   # never a Flash-Lite model (they only skim)
+  fallback_after_overloads: 2

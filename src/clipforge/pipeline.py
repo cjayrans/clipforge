@@ -47,6 +47,7 @@ so a file the database still points at is never overwritten.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 import time
@@ -85,6 +86,7 @@ from clipforge.ingest.download import DownloadError, GDriveClient, download_sour
 from clipforge.ingest.inbox import scan_inbox
 from clipforge.ingest.models import clip_windows, facecam_from_row, set_source_status, store_facecam
 from clipforge.ingest.purge import purge_if_done
+from clipforge.ingest.twitch_helix import HelixClient
 from clipforge.publish.dispatcher import expire_campaign_clips, release_clip
 from clipforge.publish.queries import campaign_model, lineage
 from clipforge.qa.checks import FaceCheckFn, default_face_check, qa_clip
@@ -92,9 +94,14 @@ from clipforge.qa.preview import TELEGRAM_VIDEO_LIMIT_BYTES, preview_for_telegra
 from clipforge.qa.probe import ProbeError, ProbeResult, probe
 from clipforge.rank.claude_client import ClaudeClient, RankError
 from clipforge.rank.copy import RankResult, rank_source, write_copy
+from clipforge.rank.crowd import inputs as crowd_inputs
+from clipforge.rank.crowd.finder import find_moments
+from clipforge.rank.crowd.gemini_client import GeminiClient, GeminiError
+from clipforge.rank.crowd.media import Runner as CrowdRunner
 from clipforge.rank.media_signals import MediaSignals
 from clipforge.rank.media_signals import extract as extract_media_signals
 from clipforge.rank.moment_score import moment_note, overlaps_any, rank_moments
+from clipforge.rank.moments import sorted_words
 from clipforge.rank.profile import MomentProfile, ProfileError, SignalRules, load_profile
 from clipforge.rank.prompts import Fewshot, PromptError, load_fewshots
 from clipforge.rank.select import shorter_range, text_between
@@ -154,6 +161,10 @@ RenderFn = Callable[[ClipRequest], RenderManifest]
 MomentSignalsFn = Callable[[Path, SignalRules], MediaSignals]
 
 
+LAST_NIGHT_FLAG = "last_night_campaigns"
+NO_NEW_FOOTAGE_TEXT = "No new footage tonight"
+
+
 @dataclass
 class PipelineDeps:
     """Everything external the pipeline touches, so tests can replace it. Defaults are the real implementations."""
@@ -175,6 +186,11 @@ class PipelineDeps:
     qa_face_check: FaceCheckFn = default_face_check  # stacked clips: a face in the rendered facecam panel
     # moments-v2 keyframe check: (source path, shortlist windows) -> FramesFn; None reads JPEGs with ffmpeg
     vision_frames: Callable[[Path, Sequence[tuple[float, float]]], FramesFn | None] | None = None
+    # finder-v3 (profile finder: crowd_video): Gemini (None: built from GEMINI_API_KEY), Twitch Helix for viewer clips
+    # ("auto": from TWITCH_CLIENT_ID/SECRET, None when unset), and the ffmpeg runner for the Gemini window cuts
+    gemini: GeminiClient | None = None
+    helix: HelixClient | None | Literal["auto"] = "auto"
+    crowd_runner: CrowdRunner = watchdog.run_watched
 
 
 @dataclass
@@ -196,6 +212,8 @@ class RunReport:
     expired_stale: int = 0
     purged: int = 0
     stopped_early: bool = False
+    no_new_footage: bool = False  # finder-v3: nothing to download, rank or render; nothing was spent
+    campaigns_processed: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     source_stats: list[str] = field(default_factory=list)  # per source: download size, disk, stage times
 
@@ -305,6 +323,12 @@ def moment_from_row(row: CandidateRow) -> MomentScore | None:
         found_by=found_by,  # type: ignore[arg-type]
         content_confidence=row.content_confidence,
         vision=row.vision_json if isinstance(row.vision_json, dict) else None,
+        crowd_score=row.crowd_score,
+        watched_score=row.watched_score,
+        crowd_evidence=str((row.crowd_json or {}).get("evidence", ""))[:600]
+        if isinstance(row.crowd_json, dict)
+        else "",
+        gemini=row.gemini_json if isinstance(row.gemini_json, dict) else None,
     )
 
 
@@ -323,6 +347,10 @@ def moment_columns(moment: MomentScore | None) -> dict[str, Any]:
         "gate_results_json": [g.model_dump(mode="json") for g in moment.gates],
         "skip_flags": list(moment.skip_flags),
         "review_flags": list(moment.review_flags),
+        "crowd_score": moment.crowd_score,
+        "watched_score": moment.watched_score,
+        "crowd_json": {"evidence": moment.crowd_evidence} if moment.crowd_evidence else None,
+        "gemini_json": moment.gemini,
     }
     for key in (*RUBRIC_COLUMNS, *V1_COLUMNS):
         cols[f"score_{key}"] = moment.scores.get(key)
@@ -396,6 +424,7 @@ class _RenderInputs:
     title: str | None
     source_id: int = 0
     facecam: FacecamSpec | None = None  # filled by resolve_facecam outside any transaction
+    source_recorded_at: datetime | None = None  # finder-v3: the campaign recency rule (invariant 13)
 
 
 def resolve_facecam(
@@ -483,6 +512,7 @@ def _render_and_qa(
         probe_fn=deps.qa_probe,
         youtube_title=title if title is not None else inputs.title,
         face_check_fn=deps.qa_face_check,
+        source_recorded_at=inputs.source_recorded_at,
     )
     return manifest, report
 
@@ -515,6 +545,7 @@ class Pipeline:
         self.deps = deps
         self.report = RunReport(started_at=deps.clock())
         self._claude: ClaudeClient | None = None
+        self._gemini: GeminiClient | None = None
         self._capped_sources: set[int] = set()
 
     # -- control ---------------------------------------------------------------------------------
@@ -580,14 +611,22 @@ class Pipeline:
         self._isolated("inbox", "scan", self._scan_inbox)
         self._isolated("sweep", "campaigns", self._sweep_inactive)
         self._isolated("sweep", "stranded", self._recover_stranded)
+        queue = self._work_queue()
+        if not queue and not self._pending_candidates():
+            # finder-v3: a night with no new footage sends one line and makes no paid call at all.
+            self.report.no_new_footage = True
+            self._isolated("purge", "done sources", self._purge_done)
+            self._finish()
+            return self.report
         try:
             night_started = watchdog.CLOCK.now()
-            for source_id in self._work_queue():  # Phase A: rank every source of the night first
+            for source_id in queue:  # Phase A: rank every source of the night first
                 if watchdog.CLOCK.now() - night_started >= NIGHT_RANK_BUDGET_S:
                     self._problem(f"ranking budget of {NIGHT_RANK_BUDGET_S / 60:.0f} min used; source {source_id} "
                                   "waits for the next night")  # fmt: skip
                     break
                 self.report.sources_seen += 1
+                self._note_campaign(source_id)
                 self._process_source(source_id)
             self._isolated("sweep", "stale candidates", self._expire_stale)
             self._render_pending()  # Phase B: the best candidates across sources
@@ -626,7 +665,11 @@ class Pipeline:
         summary = self.report.summary()
         with session_scope(self.factory) as s:
             record_event(s, "pipeline", "nightly", None, "done", detail=summary[:2000])
-            if self.report.ready == 0 and self.report.paused is None:
+            if self.report.campaigns_processed:
+                set_flag(s, LAST_NIGHT_FLAG, json.dumps(sorted(set(self.report.campaigns_processed))))
+            if self.report.no_new_footage:
+                alerts.raise_alert(s, alerts.NO_NEW_FOOTAGE, "nightly", NO_NEW_FOOTAGE_TEXT)
+            elif self.report.ready == 0 and self.report.paused is None:
                 why = "; ".join(self.report.problems[:5]) or "no unprocessed sources on active campaigns"
                 alerts.raise_alert(s, alerts.PIPELINE_EMPTY, "nightly", f"Nightly run produced no clips: {why}")
         log.info("%s", summary)
@@ -657,18 +700,26 @@ class Pipeline:
             self.report.recovered += 1
 
     def _work_queue(self) -> list[int]:
+        """Sources to work on tonight: active campaigns only. finder-v3: campaigns processed last night go last, so
+        each night prefers a different campaign; then campaign priority, then the oldest source."""
         with session_scope(self.factory) as s:
             rows = s.execute(
-                select(SourceRow.id)
+                select(SourceRow.id, SourceRow.campaign_id, CampaignRow.priority)
                 .join(CampaignRow, CampaignRow.id == SourceRow.campaign_id)
                 .where(
                     CampaignRow.status == CampaignStatus.ACTIVE,
                     SourceRow.status.in_([SourceStatus.REGISTERED, SourceStatus.DOWNLOADED, SourceStatus.TRANSCRIBED]),
                 )
-                .order_by(CampaignRow.priority.desc(), SourceRow.id)
-                .limit(self.app.pipeline.max_sources_per_night)
             ).all()
-        return [r[0] for r in rows]
+            last = set(json.loads(get_flag(s, LAST_NIGHT_FLAG) or "[]"))
+        ordered = sorted(rows, key=lambda r: (r.campaign_id in last, -r.priority, r.id))
+        return [r.id for r in ordered[: self.app.pipeline.max_sources_per_night]]
+
+    def _note_campaign(self, source_id: int) -> None:
+        with session_scope(self.factory) as s:
+            src = s.get(SourceRow, source_id)
+            if src is not None:
+                self.report.campaigns_processed.append(src.campaign_id)
 
     def _source_status(self, source_id: int) -> SourceStatus:
         with session_scope(self.factory) as s:
@@ -815,6 +866,8 @@ class Pipeline:
                 self._claude = _build_claude(self.settings, self.factory, self.deps)
             if profile is None:
                 result = rank_source(transcript, campaign, account.platforms, client=self._claude, fewshots=fewshots)
+            elif profile.finder == "crowd_video":
+                result = self._rank_crowd(transcript, campaign, profile, local_path, used, source_id)
             else:
                 result = self._rank_moments(
                     transcript, campaign, account.platforms, profile, fewshots, local_path, used, source_id
@@ -858,6 +911,51 @@ class Pipeline:
                 alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id} produced no candidates")
         self.report.ranked += 1
         self.report.candidates_created += len(result.candidates)
+
+    def _rank_crowd(
+        self,
+        transcript: Transcript,
+        campaign: Campaign,
+        profile: MomentProfile,
+        local_path: Path | None,
+        used: Sequence[tuple[float, float]],
+        source_id: int,
+    ) -> RankResult:
+        """finder-v3: viewer clips + chat spikes (+ Gemini skim) say where to look, Gemini watches each candidate. The
+        transcript is passed only as evidence (review flags for sensitive words); it never finds or gates a moment."""
+        if local_path is None or not local_path.is_file():
+            raise _StageFailed("rank: the source file is missing (the crowd finder watches the video)")
+        try:
+            if self._gemini is None:
+                self._gemini = self.deps.gemini or GeminiClient.from_settings(self.settings, self.factory)
+        except GeminiError as exc:
+            with session_scope(self.factory) as s:
+                alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id}: {exc}"[:1000])
+            raise _StageFailed(f"rank: {exc}") from exc
+        helix = HelixClient.from_settings(self.settings) if self.deps.helix == "auto" else self.deps.helix
+        with session_scope(self.factory) as s:
+            src = s.get(SourceRow, source_id)
+            assert src is not None
+            inputs = crowd_inputs.gather(
+                s, source_id=source_id, url=src.url, helix=helix, min_views=profile.crowd.clip_min_views,
+                data_dir=self.settings.data_dir,
+            )  # fmt: skip
+            duration = src.duration_s or transcript.duration_s
+        with costs.stage("watch"):
+            result, run = find_moments(
+                client=self._gemini, source_id=source_id, src=local_path, duration_s=duration, campaign=campaign,
+                profile=profile, clips=inputs.clips, chat=inputs.chat, chat_gaps=inputs.gaps,
+                bots=self.settings.app.chat.bot_logins, words=sorted_words(transcript), exclude=used,
+                scratch=self.settings.data_dir / "tmp", runner=self.deps.crowd_runner,
+            )  # fmt: skip
+        if inputs.notes:
+            result.detail_extra += "; " + "; ".join(inputs.notes)
+        if run.stopped:
+            with session_scope(self.factory) as s:
+                alerts.raise_alert(
+                    s, alerts.RANK_EMPTY, source_id, f"source {source_id}: Gemini stopped early: {run.stopped}"[:1000]
+                )
+        return result
 
     def _rank_moments(
         self,
@@ -976,6 +1074,7 @@ class Pipeline:
             captions=_captions(cand),
             title=cand.title,
             source_id=src.id,
+            source_recorded_at=src.recorded_at,
         )
 
     def _render(self, cand_id: int) -> None:
@@ -1205,6 +1304,7 @@ def begin_rerender(
             captions=_captions(cand),
             title=cand.title,
             source_id=src.id,
+            source_recorded_at=src.recorded_at,
         )
         return RerenderJob(
             clip_id=clip_id,
@@ -1356,6 +1456,7 @@ def _requalify(settings: Settings, deps: PipelineDeps, s: Session, clip: ClipRow
         probe_fn=deps.qa_probe,
         youtube_title=lin.candidate.title,
         face_check_fn=deps.qa_face_check,
+        source_recorded_at=lin.source.recorded_at,
     )
 
 

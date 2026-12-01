@@ -11,7 +11,7 @@
   "budget_remaining_usd": 1618.0,
   "participants": null,
   "approval_rate_pct": null,
-  "allowed_platforms": ["tiktok", "instagram"],
+  "allowed_platforms": ["tiktok", "instagram", "youtube"],
   "disclosure_text": "#ad",
   "is_political": false,
   "content_kind": "game",

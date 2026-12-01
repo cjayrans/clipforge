@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from clipforge import compliance
 from clipforge.config import Settings
 from clipforge.db import CampaignRow, CandidateRow, SourceRow, TranscriptRow, record_event, transition
+from clipforge.db.transitions import Actor
 from clipforge.ingest import alerts
 from clipforge.ingest.folders import FolderListError, list_gdrive_folder
 from clipforge.ingest.models import (
@@ -58,12 +59,17 @@ from clipforge.schemas import (
 log = logging.getLogger(__name__)
 console = Console(highlight=False)
 
-# Campaign status changes the operator may make. ENDED is terminal; DRAINED -> ACTIVE covers a budget top-up.
+# Campaign status changes. ENDED is terminal; DRAINED -> ACTIVE covers a budget top-up. PAUSED (finder-v3): a rule
+# we cannot support or read clearly; it behaves like drained until the operator (or a release that supports the rule)
+# re-activates it.
 CAMPAIGN_STATUS_TRANSITIONS: dict[CampaignStatus, frozenset[CampaignStatus]] = {
-    CampaignStatus.ACTIVE: frozenset({CampaignStatus.DRAINED, CampaignStatus.ENDED}),
-    CampaignStatus.DRAINED: frozenset({CampaignStatus.ACTIVE, CampaignStatus.ENDED}),
+    CampaignStatus.ACTIVE: frozenset({CampaignStatus.DRAINED, CampaignStatus.ENDED, CampaignStatus.PAUSED}),
+    CampaignStatus.DRAINED: frozenset({CampaignStatus.ACTIVE, CampaignStatus.ENDED, CampaignStatus.PAUSED}),
+    CampaignStatus.PAUSED: frozenset({CampaignStatus.ACTIVE, CampaignStatus.ENDED}),
     CampaignStatus.ENDED: frozenset(),
 }
+# Statuses where nothing is downloaded, ranked, rendered or published, and unpublished clips expire.
+STOPPED_STATUSES = frozenset({CampaignStatus.DRAINED, CampaignStatus.ENDED, CampaignStatus.PAUSED})
 
 # Platforms every campaign must accept (docs/CAMPAIGNS.md screening rule 3).
 REQUIRED_PLATFORMS: tuple[Platform, ...] = (Platform.TIKTOK, Platform.INSTAGRAM)
@@ -171,24 +177,31 @@ def validate_campaign_setup(campaign: CampaignIn, settings: Settings) -> None:
         console.print(f"layout {campaign.layout}{where}")
 
 
-def upsert_campaign(session: Session, campaign: CampaignIn) -> tuple[CampaignRow, bool]:
-    """Insert, or update the campaign with the same slug. Status and created_at are never changed here.
+def upsert_campaign(
+    session: Session,
+    campaign: CampaignIn,
+    *,
+    status: CampaignStatus = CampaignStatus.ACTIVE,
+    actor: Actor = "operator",
+) -> tuple[CampaignRow, bool]:
+    """Insert, or update the campaign with the same slug. Status and created_at are never changed on an update.
 
-    Returns (row, created).
+    `status` is the status of a new row (discovery registers a campaign PAUSED when a rule is not supported; an
+    automated ACTIVE needs `compliance.assert_rules_all_supported` first, invariant 16). Returns (row, created).
     """
     slug = slugify(campaign.name)
     row = session.scalar(select(CampaignRow).where(CampaignRow.slug == slug))
     values = campaign_row_values(campaign)
     if row is None:
-        row = CampaignRow(slug=slug, status=CampaignStatus.ACTIVE, **values)
+        row = CampaignRow(slug=slug, status=status, **values)
         session.add(row)
         session.flush()
-        record_event(session, "campaign", row.id, None, CampaignStatus.ACTIVE.value, actor="operator", detail="added")
+        record_event(session, "campaign", row.id, None, status.value, actor=actor, detail="added")
         return row, True
     for key, value in values.items():
         setattr(row, key, value)
     session.flush()
-    record_event(session, "campaign", row.id, row.status.value, row.status.value, actor="operator", detail="updated")
+    record_event(session, "campaign", row.id, row.status.value, row.status.value, actor=actor, detail="updated")
     return row, False
 
 
@@ -237,9 +250,16 @@ def get_campaign(session: Session, campaign_id: int) -> CampaignRow:
 
 
 def set_campaign_status(
-    session: Session, settings: Settings | None, campaign_id: int, status: CampaignStatus
+    session: Session,
+    settings: Settings | None,
+    campaign_id: int,
+    status: CampaignStatus,
+    *,
+    actor: Actor = "operator",
+    detail: str = "",
 ) -> CampaignRow:
-    """`cf campaign drain` / `cf campaign end`. Writes an events row.
+    """`cf campaign drain` / `cf campaign end` / `cf campaign pause` / `cf campaign resume`, and discovery's pause
+    (actor system). Writes an events row.
 
     Draining or ending a campaign also expires its unpublished candidates and clips (ARCHITECTURE §2, CR-A5;
     `publish.dispatcher.expire_campaign_clips`). Expiry is permanent: re-activating a drained campaign does not bring
@@ -255,12 +275,14 @@ def set_campaign_status(
         raise RegistryError(f"campaign {row.id} is {old.value}; it cannot become {status.value}")
     row.status = status
     session.flush()
-    record_event(session, "campaign", row.id, old.value, status.value, actor="operator", detail=f"cf campaign {status}")
+    record_event(
+        session, "campaign", row.id, old.value, status.value, actor=actor, detail=detail or f"cf campaign {status}"
+    )
     console.print(f"campaign {row.id} ({row.name}): {old.value} -> {status.value}")
-    if status in (CampaignStatus.DRAINED, CampaignStatus.ENDED):
+    if status in STOPPED_STATUSES:
         from clipforge.publish.dispatcher import expire_campaign_clips  # lazy: publish imports the HTTP client
 
-        expired = expire_campaign_clips(session, row.id, f"campaign {status.value}", actor="operator")
+        expired = expire_campaign_clips(session, row.id, f"campaign {status.value}", actor=actor)
         if expired:
             console.print(f"expired {expired} unpublished candidate(s)/clip(s) of campaign {row.id}")
     return row

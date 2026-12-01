@@ -29,6 +29,9 @@ dependencies = [
     "yt-dlp>=2024.8.6",
     "numpy>=1.26",
     "rich>=13.7",
+    "google-genai>=3.6.1",
+    "cryptography<49",
+    "playwright>=1.65.2",
 ]
 
 [project.scripts]

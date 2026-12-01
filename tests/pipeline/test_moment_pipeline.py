@@ -26,6 +26,13 @@ from tests.rank.anthropic_mock import FakeAnthropic
 from tests.rank.moment_fakes import REACTION_SCRIPT, echo_moments, loudness, motion, transcript
 from tests.support.pipeline_fakes import GROQ_URL, SOURCE_URL
 from tests.support.pipeline_fixtures import add_campaign
+from tests.support.profiles import transcript_finder
+
+
+@pytest.fixture(autouse=True)
+def _moments_v2_transcript_ranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the moments-v2 transcript ranker (finder: transcript)."""
+    transcript_finder(monkeypatch)
 
 
 def groq_json() -> dict[str, Any]:

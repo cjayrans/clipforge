@@ -83,9 +83,46 @@ def test_for_source_tags_rows_and_caps_one_source(session, app_config) -> None:
     assert costs.source_spend(session, 7) == pytest.approx(0.04 + 0.0001)
     assert costs.source_spend(session, 7, stage="vision") == pytest.approx(0.0001)
     with costs.for_source(7, "rank"):
-        costs.record(session, app_config, "groq", "whisper-large-v3-turbo", 3600 * 40, "audio_seconds")  # $1.60
+        costs.record(session, app_config, "groq", "whisper-large-v3-turbo", 3600 * 80, "audio_seconds")  # $3.20
         with pytest.raises(costs.SourceSpendCapReached, match="source 7"):
             costs.guard(session, app_config)
     costs.guard(session, app_config)  # other work is not stopped
     with costs.for_source(8, "rank"):
         costs.guard(session, app_config)
+
+
+def _gemini(session: Session, app: AppConfig, usd: float, *, at: datetime | None = None) -> None:
+    """Record `usd` of Gemini input tokens on the judge model."""
+    tokens = usd / app.prices[app.gemini.judge_model].input_per_mtok * 1_000_000  # type: ignore[operator]
+    costs.record(session, app, costs.GEMINI_SERVICE, app.gemini.judge_model, tokens, "input_tokens", at=at)
+
+
+def test_gemini_guard_counts_the_estimate_against_the_vod_cap(session: Session, app_config: AppConfig) -> None:
+    now = datetime(2026, 11, 28, 7, 0, tzinfo=UTC)
+    with costs.for_source(3, "watch"):
+        _gemini(session, app_config, 1.90, at=now)
+        costs.gemini_guard(session, app_config, estimate_usd=0.05, now=now)  # 1.95 <= 2.00
+        with pytest.raises(costs.GeminiCapReached, match="vod cap") as exc:
+            costs.gemini_guard(session, app_config, estimate_usd=0.20, now=now)  # 2.10 > 2.00
+    assert exc.value.scope == "vod"
+    with costs.for_source(4, "watch"):  # another VOD has its own cap
+        costs.gemini_guard(session, app_config, estimate_usd=0.20, now=now)
+
+
+def test_gemini_guard_night_cap_spans_sources_and_resets_next_day(session: Session, app_config: AppConfig) -> None:
+    night = datetime(2026, 11, 28, 7, 0, tzinfo=UTC)  # 02:00 ET
+    for source_id in (1, 2):
+        with costs.for_source(source_id, "watch"):
+            _gemini(session, app_config, 1.95, at=night)
+    with costs.for_source(3, "watch"), pytest.raises(costs.GeminiCapReached, match="night cap"):
+        costs.gemini_guard(session, app_config, estimate_usd=0.20, now=night)  # 3.90 + 0.20 > 4.00
+    next_night = datetime(2026, 11, 29, 7, 0, tzinfo=UTC)
+    with costs.for_source(3, "watch"):
+        costs.gemini_guard(session, app_config, estimate_usd=0.20, now=next_night)
+
+
+def test_gemini_guard_still_enforces_the_month_cap(session: Session, app_config: AppConfig) -> None:
+    now = datetime(2026, 11, 28, 7, 0, tzinfo=UTC)
+    costs.record(session, app_config, "anthropic", "claude-sonnet-5-5", 25_000_000, "input_tokens", at=now)  # $50
+    with pytest.raises(costs.SpendCapReached):
+        costs.gemini_guard(session, app_config, estimate_usd=0.01, now=now)

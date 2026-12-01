@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -49,6 +49,7 @@ TIMEOUT_S = 20.0
 MAX_ATTEMPTS = 3
 VIDEOS_PER_CHANNEL = 20
 MAX_PROPOSALS_PER_NIGHT = 2
+MAX_CLIP_PAGES = 10  # Get Clips pages (100 each); the API returns about 1,000 at most
 _DURATION_RE = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
 
@@ -82,6 +83,19 @@ class Vod:
     created_at: datetime
     duration_s: float | None
     stream_id: str | None
+    user_id: str = ""
+
+
+@dataclass(frozen=True)
+class LiveStream:
+    """One live stream from Get Streams (`id` is the stream id; an archive VOD's `stream_id` links back to it)."""
+
+    stream_id: str
+    login: str
+    user_id: str
+    title: str
+    started_at: datetime
+    game_name: str = ""
 
 
 class HelixClient:
@@ -136,13 +150,29 @@ class HelixClient:
             self._token = token
         return self._token
 
-    def _get(self, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        headers = {"Authorization": f"Bearer {self._token_value()}", "Client-Id": self._id}
-        data = self._send("GET", f"{API_BASE}/{path}", params=params, headers=headers)
-        items = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(items, list):
-            raise HelixError(f"Twitch {path} response has no data list")
-        return [x for x in items if isinstance(x, dict)]
+    def _get_page(self, path: str, params: dict[str, Any] | list[tuple[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+        """One page: (items, cursor or ""). An expired app token (401) is replaced once (the chat recorder runs for
+        days; app tokens expire)."""
+        for fresh in (False, True):
+            if fresh:
+                self._token = None
+            headers = {"Authorization": f"Bearer {self._token_value()}", "Client-Id": self._id}
+            try:
+                data = self._send("GET", f"{API_BASE}/{path}", params=params, headers=headers)
+            except HelixError as exc:
+                if not fresh and " 401" in str(exc):
+                    continue
+                raise
+            items = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(items, list):
+                raise HelixError(f"Twitch {path} response has no data list")
+            page = data.get("pagination") if isinstance(data, dict) else None
+            cursor = page.get("cursor") if isinstance(page, dict) else None
+            return [x for x in items if isinstance(x, dict)], str(cursor or "")
+        raise HelixError(f"Twitch {path}: token refused twice")  # pragma: no cover
+
+    def _get(self, path: str, params: dict[str, Any] | list[tuple[str, Any]]) -> list[dict[str, Any]]:
+        return self._get_page(path, params)[0]
 
     def user_id(self, login: str) -> str | None:
         users = self._get("users", {"login": login})
@@ -152,25 +182,81 @@ class HelixClient:
         return {str(s["id"]) for s in self._get("streams", {"user_login": login}) if s.get("id")}
 
     def archive_vods(self, user_id: str, first: int = VIDEOS_PER_CHANNEL) -> list[Vod]:
-        out: list[Vod] = []
         params = {"user_id": user_id, "type": "archive", "sort": "time", "first": first}
-        for v in self._get("videos", params):
-            try:
-                created = datetime.fromisoformat(str(v["created_at"]).replace("Z", "+00:00"))
-                out.append(
-                    Vod(
-                        video_id=str(v["id"]),
-                        url=str(v.get("url") or f"https://www.twitch.tv/videos/{v['id']}"),
-                        login=str(v.get("user_login") or "").lower(),
-                        title=str(v.get("title") or ""),
-                        created_at=created,
-                        duration_s=parse_duration(str(v.get("duration") or "")),
-                        stream_id=str(v["stream_id"]) if v.get("stream_id") else None,
+        return [v for v in (_vod(x) for x in self._get("videos", params)) if v is not None]
+
+    def video(self, video_id: str) -> Vod | None:
+        """One video by id (Get Videos `id=`), or None when it does not exist (deleted or expired)."""
+        try:
+            items = self._get("videos", {"id": video_id})
+        except HelixError as exc:
+            if " 404" in str(exc):
+                return None
+            raise
+        return _vod(items[0]) if items else None
+
+    def live_streams(self, logins: list[str]) -> list[LiveStream]:
+        """Get Streams for up to 100 logins at once (only live ones come back)."""
+        out: list[LiveStream] = []
+        for i in range(0, len(logins), 100):
+            params = [("user_login", login) for login in logins[i : i + 100]] + [("first", 100)]
+            for st in self._get("streams", params):
+                try:
+                    out.append(
+                        LiveStream(
+                            stream_id=str(st["id"]),
+                            login=str(st.get("user_login") or "").lower(),
+                            user_id=str(st.get("user_id") or ""),
+                            title=str(st.get("title") or ""),
+                            started_at=_ts(str(st["started_at"])),
+                            game_name=str(st.get("game_name") or ""),
+                        )
                     )
-                )
-            except (KeyError, ValueError):
-                continue
+                except (KeyError, ValueError):
+                    continue
         return out
+
+    def clips(
+        self, broadcaster_id: str, started_at: datetime, ended_at: datetime, *, max_pages: int = MAX_CLIP_PAGES
+    ) -> list[dict[str, Any]]:
+        """Get Clips for a broadcaster created in [started_at, ended_at] (RFC3339; the API truncates to the minute),
+        all pages up to `max_pages` x 100. Raw items; `rank.crowd.clips` matches them to a VOD."""
+        out: list[dict[str, Any]] = []
+        cursor = ""
+        for _ in range(max_pages):
+            params: dict[str, Any] = {
+                "broadcaster_id": broadcaster_id,
+                "started_at": started_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "ended_at": ended_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "first": 100,
+            }
+            if cursor:
+                params["after"] = cursor
+            items, cursor = self._get_page("clips", params)
+            out.extend(items)
+            if not cursor or not items:
+                break
+        return out
+
+
+def _ts(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _vod(v: dict[str, Any]) -> Vod | None:
+    try:
+        return Vod(
+            video_id=str(v["id"]),
+            url=str(v.get("url") or f"https://www.twitch.tv/videos/{v['id']}"),
+            login=str(v.get("user_login") or "").lower(),
+            title=str(v.get("title") or ""),
+            created_at=_ts(str(v["created_at"])),
+            duration_s=parse_duration(str(v.get("duration") or "")),
+            stream_id=str(v["stream_id"]) if v.get("stream_id") else None,
+            user_id=str(v.get("user_id") or ""),
+        )
+    except (KeyError, ValueError):
+        return None
 
 
 def eligible_campaigns(session: Session) -> list[CampaignRow]:
@@ -267,6 +353,7 @@ def decide(session: Session, settings: Settings, proposal_id: int, *, add: bool,
     if not sources:
         return f"Not registered: {row.url} was refused (see the alert)."
     row.decision, row.decided_at, row.source_id = "added", now, sources[0].id
+    sources[0].recorded_at = sources[0].recorded_at or row.vod_created_at
     record_event(
         session, "vod_proposal", row.id, "pending", "added", actor="operator", detail=f"source {sources[0].id}"
     )

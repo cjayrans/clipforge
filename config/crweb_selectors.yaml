@@ -1,0 +1,29 @@
+# Content Rewards web UI selectors for the paced browser (crweb/). Generic UI only: no campaign data.
+#
+# NOT VERIFIED YET. Joining and submitting stay off until the operator has logged in (`make cr-login`) and these were
+# checked against real pages with `cf cr inspect <campaign url>` (read-only: it only dumps the page structure). Then set
+# `verified: true` here AND `crweb.enabled: true` in config/clipforge.yaml. Until both are true, every join is a Telegram
+# Join button and every submission is the manual Submit-now message.
+verified: false
+
+# Signs that the session is not usable: automation stops, alerts, and never retries.
+login_markers: ["a[href^='/login']", "text=Sign in"]
+captcha_frames: ["hcaptcha.com", "recaptcha", "challenges.cloudflare.com", "turnstile"]
+captcha_markers: ["text=Verify you are human", "text=I'm not a robot", "iframe[title*='challenge']"]
+
+# Campaign page (https://contentrewards.com/c/campaigns/<id>). Read from the public page on 2026-11-27: the button
+# text is "Join Campaign"; what shows after joining is unknown until inspected.
+join_button: "text=Join Campaign"
+joined_marker: "text=Submit"            # GUESS: replace after `cf cr inspect`
+brief_container: "main"                 # the full brief (requirements, files) after joining
+
+# Submitting a post URL from the campaign page.
+submit_open: "text=Submit"              # GUESS
+submit_url_input: "input[type='url']"   # GUESS
+submit_confirm: "button[type='submit']" # GUESS
+submit_success: "text=Submitted"        # GUESS
+
+# Our submissions (weekly read of rejection reasons).
+submissions_url: "https://contentrewards.com/c/submissions"  # GUESS
+submission_row: "[data-submission-id]"  # GUESS
+rejection_reason: "text=Reason"         # GUESS

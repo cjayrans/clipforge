@@ -103,3 +103,16 @@ def test_download_ranges_option_is_what_ytdlp_expects() -> None:
     assert "download_ranges" in inspect.getdoc(yt_dlp.YoutubeDL)  # type: ignore[operator]
     opts = twitch.ytdl_options(Path("/tmp"), "1", max_seconds=90)
     assert opts["download_ranges"]({"id": "x"}, object()) == [{"start_time": 0.0, "end_time": 90.0}]
+
+
+def test_the_vods_recording_time_is_stored_from_its_metadata(
+    session: Session, settings: Settings, factory: Factory
+) -> None:
+    """finder-v3 (invariant 13 recency): yt-dlp's `timestamp` (read before any media) becomes sources.recorded_at."""
+    from datetime import UTC, datetime
+
+    MetaYDL.meta = {**MetaYDL.meta, "timestamp": 1764000000}
+    c = factory.campaign(allow_stream_download=True, stream_channels=["fakestreamer"])
+    src = factory.source(c, url="https://www.twitch.tv/videos/222")
+    download_source(session, settings, src, ytdl_factory=MetaYDL, runner=probe_runner)
+    assert src.recorded_at == datetime.fromtimestamp(1764000000, UTC)

@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+import pytest
 import respx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -22,8 +23,15 @@ from tests.rank.anthropic_mock import FakeAnthropic, json_text
 from tests.rank.moment_fakes import moment_tools
 from tests.support.pipeline_fakes import GROQ_URL, SOURCE_URL, copy_payload
 from tests.support.pipeline_fixtures import NIGHT, add_campaign
+from tests.support.profiles import transcript_finder
 
 SECOND_URL = "https://cdn.example.com/gta6/ep2.mp4"
+
+
+@pytest.fixture(autouse=True)
+def _moments_v2_transcript_ranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the moments-v2 transcript ranker (finder: transcript)."""
+    transcript_finder(monkeypatch)
 
 
 def two_sources_http() -> respx.MockRouter:
@@ -103,7 +111,7 @@ def test_per_source_cap_fails_that_source_and_the_run_goes_on(
         _, second = add_campaign(db, pipe_settings, moment_profile="gta6-streamer", name="Second", url=SECOND_URL)
         # the first source already cost its whole cap (e.g. a retried night)
         with session_scope(db) as s, costs.for_source(first, "transcribe"):
-            costs.record(s, pipe_settings.app, "groq", "whisper-large-v3-turbo", 3600 * 40, "audio_seconds")
+            costs.record(s, pipe_settings.app, "groq", "whisper-large-v3-turbo", 3600 * 80, "audio_seconds")  # $3.20
         anthropic.default = moment_tools(other=lambda body: json_text(copy_payload("A hook")))
         report = run_once(pipe_settings, deps=replace(deps, moment_signals=good_signals()))
     assert report.paused is None
@@ -131,7 +139,7 @@ def test_per_source_cap_at_copy_time_skips_the_candidate_not_the_source(
 
     def spend_then_copy(self, cand_id, inputs):  # the source reached its cap between ranking and copy
         with session_scope(self.factory) as s, costs.for_source(inputs.source_id, "other"):
-            costs.record(s, self.app, "groq", "whisper-large-v3-turbo", 3600 * 40, "audio_seconds")
+            costs.record(s, self.app, "groq", "whisper-large-v3-turbo", 3600 * 80, "audio_seconds")  # $3.20
         return original(self, cand_id, inputs)
 
     monkeypatch.setattr(Pipeline, "_write_copy", spend_then_copy)

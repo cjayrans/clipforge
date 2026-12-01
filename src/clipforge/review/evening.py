@@ -128,6 +128,7 @@ def _notice(session: Session, sub: SubmissionRow) -> tuple[SubmissionNotice, boo
         post_url=post.post_url,
         platform=post.platform,
         deadline_at=sub.deadline_at,
+        publish_mode=PublishMode(post.publish_mode) if post.publish_mode else None,
     )
     return notice, (urlsplit(post.post_url).hostname or "").endswith(".invalid")
 
@@ -193,6 +194,10 @@ def submit_now_text(notice: SubmissionNotice, settings: Settings, *, dry_run: bo
         f"Post: {notice.post_url}",
         f"Deadline: {deadline:%H:%M} ({settings.app.submission_window_minutes} min after publishing)",
     ]
+    from clipforge.crweb.submit import auto_submits
+
+    if not dry_run and auto_submits(settings, notice.submission_url, made_in=notice.publish_mode):
+        lines.append("Auto-submit is on for this campaign: do not submit by hand unless a SUBMIT BY HAND alert comes.")
     return "\n".join(lines)
 
 

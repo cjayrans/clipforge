@@ -14,7 +14,7 @@ from clipforge.render.facecam import DETECTOR_VERSION, FacecamDetection
 from clipforge.schemas import Campaign, CampaignIn, Source, SourceStatus
 
 # CampaignIn field -> CampaignRow column, where they differ.
-_ROW_COLUMN: dict[str, str] = {"marketplace": "platform_marketplace"}
+_ROW_COLUMN: dict[str, str] = {"marketplace": "platform_marketplace", "rules": "rules_json"}
 
 
 def campaign_row_values(campaign: CampaignIn) -> dict[str, Any]:
