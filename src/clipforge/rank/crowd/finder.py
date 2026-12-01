@@ -33,7 +33,7 @@ from clipforge.rank.crowd.skim import PROMPT_NAME as SKIM_PROMPT
 from clipforge.rank.crowd.skim import SkimOutcome, skim_vod
 from clipforge.rank.crowd.spikes import ChatMessage, ChatSpike, clean_messages, detect_spikes
 from clipforge.rank.crowd.watch import PROMPT_NAME as WATCH_PROMPT
-from clipforge.rank.crowd.watch import Watched, watch_candidate
+from clipforge.rank.crowd.watch import WATCH_TIMEOUT, Watched, watch_candidate
 from clipforge.rank.moments import text_in
 from clipforge.rank.profile import MomentProfile
 from clipforge.rank.prompts import Prompt, load_prompt, prompt_version_tag
@@ -41,7 +41,6 @@ from clipforge.rank.signals import sensitive_hits
 from clipforge.schemas import CampaignIn, Candidate, GateResult, MomentScore, Word
 
 MAX_OVERLAP = 0.5
-WATCH_TIMEOUT = "watch_timeout"
 
 log = logging.getLogger(__name__)
 

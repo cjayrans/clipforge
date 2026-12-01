@@ -60,10 +60,10 @@ class FakeSDK:
         self.models = SimpleNamespace(count_tokens=lambda **kw: SimpleNamespace(total_tokens=12_345))
 
 
-def fake_runner(size: int = 2048) -> tuple[Callable[[Sequence[str]], tuple[int, str, str]], list[list[str]]]:
+def fake_runner(size: int = 2048) -> tuple[Callable[..., tuple[int, str, str]], list[list[str]]]:
     calls: list[list[str]] = []
 
-    def run(args: Sequence[str]) -> tuple[int, str, str]:
+    def run(args: Sequence[str], *, timeout_s: float | None = None) -> tuple[int, str, str]:
         calls.append(list(args))
         Path(args[-1]).write_bytes(b"\0" * size)
         return 0, "", ""

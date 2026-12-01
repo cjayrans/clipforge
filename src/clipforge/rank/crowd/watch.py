@@ -27,13 +27,14 @@ from clipforge.ingest import watchdog
 from clipforge.rank.catalogue import catalogue_values
 from clipforge.rank.crowd.crowd import CrowdCandidate
 from clipforge.rank.crowd.gemini_client import CallStats, GeminiClient, GeminiError, GeminiResult, VideoInput
-from clipforge.rank.crowd.media import MediaError, Runner, cut, window_bounds
+from clipforge.rank.crowd.media import CutTimeout, MediaError, Runner, cut, window_bounds
 from clipforge.rank.crowd.window import Cut, Drop, decide_cut
 from clipforge.rank.moment_score import weighted_score
 from clipforge.rank.profile import MomentProfile
 from clipforge.rank.prompts import Prompt, campaign_brief, escape_text, load_prompt
 from clipforge.schemas import CampaignIn
 
+WATCH_TIMEOUT = "watch_timeout"  # a drop for running out of time (call, cut, candidate or stage limit)
 log = logging.getLogger(__name__)
 
 PROMPT_NAME = "watch_moment"
@@ -294,8 +295,15 @@ def _watch(
     w = Watched(candidate=cand, offset_s=a)
     lo, hi = length_limits(profile, campaign)
     with tempfile.TemporaryDirectory(prefix="watch-", dir=scratch) as tmp:
+        left = deadline - client.clock()
+        if left < 1.0:
+            w.dropped = f"{WATCH_TIMEOUT}: no time left to cut the window"
+            return w
         try:
-            path = cut(src, a, b, Path(tmp) / "w.mp4", height=g.judge_height, runner=runner)
+            path = cut(src, a, b, Path(tmp) / "w.mp4", height=g.judge_height, runner=runner, timeout_s=left)
+        except CutTimeout as exc:
+            w.dropped = f"{WATCH_TIMEOUT}: {exc}"
+            return w
         except MediaError as exc:
             w.dropped = f"media: {exc}"
             return w
@@ -313,7 +321,7 @@ def _watch(
             raise
         except GeminiError as exc:
             msg = str(exc)
-            w.dropped = f"watch_timeout: {msg}" if "timeout" in msg.lower() and client.clock() >= deadline - 1.0 \
+            w.dropped = f"{WATCH_TIMEOUT}: {msg}" if "timeout" in msg.lower() and client.clock() >= deadline - 1.0 \
                 else f"gemini: {msg}"  # fmt: skip
             return w
         finally:

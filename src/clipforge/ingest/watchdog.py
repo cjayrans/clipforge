@@ -61,6 +61,11 @@ class StageTimeout(WatchdogError):
     pass
 
 
+class StepDeadline(RuntimeError):
+    """A command ran past its caller's wall-clock `timeout_s` and was killed. Not a WatchdogError: the caller
+    drops just that piece of work (e.g. one watched candidate) and the run goes on."""
+
+
 class ActiveClock:
     """Seconds of active time (host sleep and VM pauses excluded), from a daemon ticker thread."""
 
@@ -168,12 +173,20 @@ def _kill(proc: subprocess.Popen[bytes]) -> None:
 
 
 def run_watched(
-    args: Sequence[str], *, stall_s: float = STALL_S, retries: int = STALL_RETRIES, poll_s: float = POLL_S
+    args: Sequence[str],
+    *,
+    stall_s: float = STALL_S,
+    retries: int = STALL_RETRIES,
+    poll_s: float = POLL_S,
+    timeout_s: float | None = None,
 ) -> tuple[int, str, str]:
     """Run a command; kill and retry it when its progress file, stdout and the output path (last argument) stop
     growing for `stall_s` of active time, and kill it at the enclosing stage's ceiling (StageTimeout). Returns
-    (returncode, stdout, stderr tail) of the attempt that finished. Raises StepStalled after `retries` retries."""
+    (returncode, stdout, stderr tail) of the attempt that finished. Raises StepStalled after `retries` retries.
+    `timeout_s`: a hard wall-clock limit over all attempts (time.monotonic); past it the command is killed and
+    StepDeadline is raised."""
     label = Path(args[0]).name if args else "command"
+    hard_end = time.monotonic() + timeout_s if timeout_s is not None else None
     for attempt in range(retries + 1):
         check()
         with tempfile.TemporaryDirectory(prefix="watch-") as tmp:
@@ -186,7 +199,11 @@ def run_watched(
                 step_started = last_progress = CLOCK.now()
                 stalled = False
                 while proc.poll() is None:
-                    time.sleep(poll_s)
+                    if hard_end is not None and time.monotonic() >= hard_end:
+                        _kill(proc)
+                        raise StepDeadline(f"{label} killed: its {timeout_s:.0f}s limit passed")
+                    nap = poll_s if hard_end is None else max(0.0, min(poll_s, hard_end - time.monotonic()))
+                    time.sleep(nap)
                     marker = _size(prog) + _size(out) + (_size(target) if target else 0)
                     now = CLOCK.now()
                     if marker != last_marker:

@@ -135,8 +135,21 @@ Full notes in `docs/research/gemini-video-verified.md`.
   - Top two: a turkey flies into the ambulance (1:47:19) and a tiger killed at 1 HP (4:16:49).
   - $0.80 (skim $0.32, watch $0.48). 104 min: download 11, skim 53, watch 39.
   - Run 3 failed on a Free Tier key: 429 "20 requests per day on Free Tier". Fixed by billing, and by the stop below.
-  - Known gap: the 6-min candidate limit doesn't cover the window cut, and the HTTP timeout is per read. One
-    candidate took 456 s. The 60-min stage limit held.
+  - In this run, one candidate took 456 s against the 6-min limit: the limit didn't cover the window cut, and the
+    HTTP timeout restarts with every chunk received. Both limits are now strict wall-clock limits (below).
+
+### Strict wall-clock limits
+
+- Each Gemini call runs on a worker thread, and we stop waiting at its limit: 120 s, or the candidate's
+  deadline if that comes first.
+- The SDK's timeout restarts with every chunk received, so it can't end a call on time by itself.
+- A reply that arrives after we stopped waiting is still recorded as cost, and its estimate stays counted by the
+  caps until then. An upload that finishes late is deleted.
+- The window cut gets what is left of the candidate's 6 minutes. `run_watched(timeout_s=...)` kills ffmpeg at
+  that point, and the candidate is dropped as `watch_timeout`.
+- Every candidate's deadline is capped at the stage's end, so the 60-min watch stage is strict too.
+- The skim's proxy encodes keep the stall watchdog and the stage ceiling; only their Gemini calls are timed.
+- Tests: `tests/rank/crowd/test_wallclock.py`.
 
 ### Free Tier stop
 
@@ -171,13 +184,16 @@ nothing and send nothing. COMPLIANCE #17 notes it. Tests: `tests/rank/crowd/test
 2. `config/clipforge.yaml` (git-ignored, not edited): copy from `config/clipforge.example.yaml`:
    - `monthly_api_cap_usd: 50` and `per_source_cap_usd: 3.00`;
    - the two Gemini price lines;
-   - youtube in `gaming-1.platforms` (connected 2026-11-30); then `cf campaign add --from-json campaigns/boeshi-gta6.json` so Boeshi's youtube platform reaches the DB;
+   - youtube in `gaming-1.platforms` (connected 2026-11-30) and `youtube.category_id: "20"` (Gaming);
    - `account_sets.gaming-1.facts` (tier-1 %, engagement %, followers: until set, audience rules are unclear);
    - the `discovery`, `crweb`, `chat`, `gemini` sections.
-3. `make cr-login`, open http://localhost:6080/vnc.html, log in by hand, and close the window.
-4. `cf cr inspect <a campaign URL>` and check `config/crweb_selectors.yaml` with me. Then set `verified: true` and
+3. After deploying, reload every campaign file so the DB gets the new fields (Boeshi's youtube platform, rules):
+   `docker compose exec worker cf campaign add --from-json campaigns/<file>.json` for `boeshi-gta6.json`,
+   `dylan-page-gta6.json` and `asianjeff-gta6.json`. It upserts by slug and registers only the listed source URLs.
+4. `make cr-login`, open http://localhost:6080/vnc.html, log in by hand, and close the window.
+5. `cf cr inspect <a campaign URL>` and check `config/crweb_selectors.yaml` with me. Then set `verified: true` and
    `crweb.enabled: true`. Until then every join is a Telegram button and every submission is manual.
-5. Keep the Mac awake while streamers are live (the recorder can't record through sleep; gaps are marked).
+6. Keep the Mac awake while streamers are live (the recorder can't record through sleep; gaps are marked).
 
 ## Tests
 

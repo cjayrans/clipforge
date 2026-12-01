@@ -9,16 +9,20 @@ the run and are deleted with it; they are licensed campaign footage and go only 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 
 from clipforge.ingest import watchdog
 
-Runner = Callable[[Sequence[str]], tuple[int, str, str]]
+Runner = Callable[..., tuple[int, str, str]]  # (args, *, timeout_s=None) like watchdog.run_watched
 
 
 class MediaError(RuntimeError):
     pass
+
+
+class CutTimeout(MediaError):
+    """The cut ran past its wall-clock limit and ffmpeg was killed."""
 
 
 def window_bounds(start_s: float, end_s: float, context_s: float, duration_s: float) -> tuple[float, float]:
@@ -67,9 +71,15 @@ def cut(
     height: int,
     fps: float | None = None,
     runner: Runner = watchdog.run_watched,
+    timeout_s: float | None = None,
 ) -> Path:
+    """`timeout_s`: hard wall-clock limit for ffmpeg (killed past it, CutTimeout)."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    code, _, err = runner(cut_args(src, start_s, end_s, out, height=height, fps=fps))
+    args = cut_args(src, start_s, end_s, out, height=height, fps=fps)
+    try:
+        code, _, err = runner(args) if timeout_s is None else runner(args, timeout_s=timeout_s)
+    except watchdog.StepDeadline as exc:
+        raise CutTimeout(f"timeout: cutting {start_s:.1f}-{end_s:.1f}s passed {timeout_s:.0f}s") from exc
     if code != 0 or not out.is_file() or out.stat().st_size == 0:
         raise MediaError(f"ffmpeg could not cut {start_s:.1f}-{end_s:.1f}s: {err.strip()[-200:]}")
     return out

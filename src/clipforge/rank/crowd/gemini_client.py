@@ -16,7 +16,8 @@ retries", google-genai 3.6.1 `_translate_retry_config` / `retry_args`). Left on,
 slept for whatever `Retry-After` the server sent, uncapped, which held the source-2 dry run for 30 hours. Only `_call`
 retries: at most `gemini.max_attempts`, backoff capped at `gemini.backoff_max_s`, a server Retry-After over
 `gemini.max_retry_after_s` ends the call, and every call (attempts and waits) ends by `gemini.call_limit_s` or the
-caller's deadline, whichever is first; each attempt's HTTP timeout is the time left.
+caller's deadline, whichever is first, on the wall clock: each attempt runs on a worker thread and is waited for
+only the time left (`_bounded`), because the HTTP timeout restarts with every chunk received.
 Before every call the cost is estimated from those rates and checked against the Gemini caps (`costs.gemini_guard`,
 COMPLIANCE #17); afterwards the real usage is recorded. `count_tokens` confirms the estimate (run once per VOD).
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import json
 import logging
 import threading
@@ -184,6 +186,19 @@ class CallStats:
     errors: list[str] = field(default_factory=list)
 
 
+class CallDeadline(TimeoutError):
+    """Our wall-clock limit passed while the request was still running: we stopped waiting for it."""
+
+
+@dataclass
+class LateHooks:
+    """For a request we stopped waiting for: `on_abandon` runs when we give up on it, `on_finish(value or None)`
+    when its thread ends after that (a late reply still costs money, so the caller records it)."""
+
+    on_abandon: Callable[[], None] | None = None
+    on_finish: Callable[[Any], None] | None = None
+
+
 class GeminiClient:
     """`sdk` is a `google.genai.Client` (tests pass a fake with the same `interactions`, `files`, `models`)."""
 
@@ -248,8 +263,13 @@ class GeminiClient:
         """Files API upload (for inputs too big to send inline); waits until it is ACTIVE, at most
         UPLOAD_MAX_WAIT_S or until `deadline` (monotonic). Delete it after use."""
         watchdog.check()
+
+        def delete_late(value: Any) -> None:  # an upload that finished after we gave up on it
+            if value is not None and getattr(value, "name", None):
+                self.delete(VideoInput(duration_s=duration_s, file_name=str(value.name)))
+
         f = self._call(lambda _t: self.sdk.files.upload(file=str(path), config={"mime_type": "video/mp4"}),
-                       deadline=deadline)  # fmt: skip
+                       deadline=deadline, late=LateHooks(on_finish=delete_late))  # fmt: skip
         give_up = self.clock() + UPLOAD_MAX_WAIT_S
         if deadline is not None:
             give_up = min(give_up, deadline)
@@ -303,6 +323,7 @@ class GeminiClient:
         deadline: float | None = None,
         stats: CallStats | None = None,
         stop_after_overloads: int | None = None,
+        late: LateHooks | None = None,
     ) -> Any:
         """Run `fn(seconds_left)` with our retries only. Ends by `gemini.call_limit_s` or `deadline` (monotonic),
         whichever is first, waits included. What still fails becomes a GeminiError (watch and skim drop just that
@@ -325,7 +346,7 @@ class GeminiClient:
             attempt += 1
             stats.attempts += 1
             try:
-                return fn(left)
+                return self._bounded(fn, left, late)
             except STOPS:
                 raise
             except Exception as exc:  # noqa: BLE001 - SDK and transport errors
@@ -354,6 +375,50 @@ class GeminiClient:
                     break
                 self.sleep(wait)
         raise GeminiError(f"Gemini call failed after {attempt} attempt(s): {why}") from last
+
+    def _bounded(self, fn: Callable[[float], Any], left: float, late: LateHooks | None) -> Any:
+        """`fn(left)` on a worker thread, waited for at most `left` seconds of wall-clock time (time.monotonic).
+        The SDK's own timeout restarts with every chunk received, so it alone cannot end a call on time. Past the
+        limit we stop waiting (CallDeadline); the thread is left to end on its own HTTP timeout, and `late` hooks
+        account for whatever it still does. The thread runs in a copy of the caller's context (cost attribution,
+        watchdog stage)."""
+        ctx = contextvars.copy_context()
+        cond = threading.Condition()
+        state = {"done": False, "abandoned": False}
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["value"] = ctx.run(fn, left)
+            except BaseException as exc:  # noqa: BLE001 - handed to the waiting caller
+                box["error"] = exc
+            with cond:
+                state["done"] = True
+                abandoned = state["abandoned"]
+                cond.notify_all()
+            if abandoned and late is not None and late.on_finish is not None:
+                try:
+                    ctx.run(late.on_finish, box.get("value"))
+                except Exception:  # noqa: BLE001 - nobody is waiting; log and let the thread end
+                    log.exception("Gemini: handling a late reply failed")
+
+        threading.Thread(target=run, name="gemini-call", daemon=True).start()
+        end = time.monotonic() + left
+        with cond:
+            while not state["done"]:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    state["abandoned"] = True
+                    if late is not None and late.on_abandon is not None:
+                        late.on_abandon()
+                    break
+                cond.wait(remaining)
+            abandoned = state["abandoned"]
+        if abandoned:
+            raise CallDeadline(f"no reply within {left:.0f}s")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
 
     def stopped_tonight(self) -> str | None:
         """Why Gemini is already stopped for tonight (Free Tier key seen), else None: checked before any media work."""
@@ -436,19 +501,29 @@ class GeminiClient:
             },
             "store": False,
         }
+        est_usd = self.estimate_usd(model, estimate)
+
+        def on_abandon() -> None:  # still billed if it completes: keep its estimate counted by the caps
+            with self._lock:
+                self._inflight_usd += est_usd
+
+        def on_finish(value: Any) -> None:
+            try:
+                if value is not None:
+                    self._record_usage(model, value)
+                    log.warning("Gemini: a %s reply came after its limit; its cost was recorded", model)
+            finally:
+                with self._lock:
+                    self._inflight_usd -= est_usd
+
         t0 = time.monotonic()
         interaction = self._call(
             lambda left: self.sdk.interactions.create(**body, timeout=left),
             deadline=deadline, stats=stats, stop_after_overloads=stop_after_overloads,
+            late=LateHooks(on_abandon, on_finish),
         )  # fmt: skip
         elapsed = time.monotonic() - t0
-        usage = getattr(interaction, "usage", None)
-        tin = int(getattr(usage, "total_input_tokens", 0) or 0)
-        tout = int(getattr(usage, "total_output_tokens", 0) or 0)
-        tthought = int(getattr(usage, "total_thought_tokens", 0) or 0)
-        with self._lock, session_scope(self.ledger) as s:  # recorded before parsing: a bad answer still cost money
-            costs.record(s, self.app, SERVICE, model, tin, "input_tokens")
-            costs.record(s, self.app, SERVICE, model, tout + tthought, "output_tokens")
+        tin, tout, tthought = self._record_usage(model, interaction)  # before parsing: a bad answer still costs
         status = str(getattr(interaction, "status", "completed") or "completed")
         if status != "completed":
             raise GeminiError(f"Gemini interaction ended with status {status!r}")
@@ -460,6 +535,16 @@ class GeminiClient:
         if not isinstance(data, dict):
             raise GeminiError("Gemini JSON is not an object")
         return GeminiResult(data, model, tin, tout, tthought, estimate, elapsed)
+
+    def _record_usage(self, model: str, interaction: Any) -> tuple[int, int, int]:
+        usage = getattr(interaction, "usage", None)
+        tin = int(getattr(usage, "total_input_tokens", 0) or 0)
+        tout = int(getattr(usage, "total_output_tokens", 0) or 0)
+        tthought = int(getattr(usage, "total_thought_tokens", 0) or 0)
+        with self._lock, session_scope(self.ledger) as s:
+            costs.record(s, self.app, SERVICE, model, tin, "input_tokens")
+            costs.record(s, self.app, SERVICE, model, tout + tthought, "output_tokens")
+        return tin, tout, tthought
 
 
 MISSING_KEY = (
