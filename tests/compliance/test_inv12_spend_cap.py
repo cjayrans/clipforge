@@ -27,8 +27,9 @@ def _spend(session: Session, app: AppConfig, usd: float) -> None:
 
 
 def test_spend_cap_pauses_pipeline(app_config: AppConfig, session: Session) -> None:
-    _spend(session, app_config, 14.99)
-    assert costs.guard(session, app_config, now=NOW) == pytest.approx(14.99)
+    cap = app_config.monthly_api_cap_usd
+    _spend(session, app_config, cap - 0.01)
+    assert costs.guard(session, app_config, now=NOW) == pytest.approx(cap - 0.01)
     _spend(session, app_config, 0.01)
     with pytest.raises(costs.SpendCapReached):
         costs.guard(session, app_config, now=NOW)
@@ -43,7 +44,7 @@ def test_pause_blocks_until_resume(app_config: AppConfig, session: Session) -> N
 
 
 def test_resume_does_not_bypass_cap(app_config: AppConfig, session: Session) -> None:
-    _spend(session, app_config, 20.0)
+    _spend(session, app_config, app_config.monthly_api_cap_usd + 5)
     costs.pause(session, "spend cap reached")
     costs.resume(session)
     with pytest.raises(costs.SpendCapReached, match="reached the cap"):
@@ -57,7 +58,7 @@ def test_pipeline_pauses_at_cap(settings: Settings) -> None:
     engine = make_engine(settings.database_url)
     session = make_session_factory(engine)()
     try:
-        _spend(session, settings.app, 15.0)
+        _spend(session, settings.app, settings.app.monthly_api_cap_usd)
         session.commit()
         report = run_once(settings)
         assert report.paused is not None

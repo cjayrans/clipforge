@@ -32,8 +32,8 @@ Business context, the weekly operating rhythm and the setup runbook live in the 
    the repo root (including the hidden `.claude/` folder and `.env.example`).
 2. `git add -A && git commit -m "Handoff package" && git push`.
 3. Copy `.env.example` to `.env` and fill it in (`.env` is git-ignored and Claude Code is blocked from reading it).
-4. Join your first GTA 6 campaign (Dylan Page or AsianJeff) only after Phase 2 passes, read its hidden brief, and fill the
-   blanks in `campaigns/dylan-page-gta6.json` (the Setup walkthrough, Part 5, has the steps).
+4. Join your first GTA 6 campaign only after Phase 2 passes, read its hidden brief, and fill the blanks in its
+   `campaigns/<slug>.json` (the Setup walkthrough, Part 5, has the steps).
 5. Open `docs/PROMPTS.md` and run Phase 0. Then Phases 1–3 in order.
 
 Expect about 2–3 weeks of evening sessions on Claude Pro. If you hit the usage limit, run two Phase 1 worktrees at a

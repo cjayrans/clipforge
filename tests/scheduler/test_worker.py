@@ -37,6 +37,13 @@ ARM_AT = datetime(2026, 11, 24, 1, 0, tzinfo=UTC)  # Mon 20:00 ET
 FIRST_SLOT = datetime(2026, 11, 24, 1, 10, tzinfo=UTC)  # Mon 20:10 ET
 
 EXPECTED_JOBS = {
+    # finder-v3
+    "campaign_discovery",
+    "cr_submit",
+    "cr_rejections",
+    "chat_watch",
+    "weekly_gaps",
+    "vod_discovery",
     "nightly_pipeline",
     "purge_sources",
     "backup_db",
@@ -80,6 +87,7 @@ def test_every_architecture_job_exists_once(settings: Settings) -> None:
 @pytest.mark.parametrize(
     ("job_id", "after", "expected"),
     [
+        ("vod_discovery", datetime(2026, 11, 23, 12, 0, tzinfo=NY), datetime(2026, 11, 24, 0, 30, tzinfo=NY)),
         ("nightly_pipeline", datetime(2026, 11, 23, 12, 0, tzinfo=NY), datetime(2026, 11, 24, 1, 0, tzinfo=NY)),
         ("purge_sources", datetime(2026, 11, 23, 12, 0, tzinfo=NY), datetime(2026, 11, 24, 3, 30, tzinfo=NY)),
         ("backup_db", datetime(2026, 11, 23, 12, 0, tzinfo=NY), datetime(2026, 11, 24, 4, 0, tzinfo=NY)),
@@ -88,6 +96,8 @@ def test_every_architecture_job_exists_once(settings: Settings) -> None:
         ("weekly_learning", datetime(2026, 11, 25, 9, 0, tzinfo=NY), datetime(2026, 11, 28, 8, 15, tzinfo=NY)),
         ("weekly_learning", datetime(2026, 11, 28, 8, 1, tzinfo=NY), datetime(2026, 11, 28, 8, 15, tzinfo=NY)),
         ("weekly_report", datetime(2026, 11, 28, 8, 1, tzinfo=NY), datetime(2026, 12, 5, 8, 0, tzinfo=NY)),
+        ("weekly_gaps", datetime(2026, 11, 28, 9, 0, tzinfo=NY), datetime(2026, 11, 29, 9, 0, tzinfo=NY)),
+        ("cr_rejections", datetime(2026, 11, 25, 9, 0, tzinfo=NY), datetime(2026, 11, 28, 7, 30, tzinfo=NY)),
     ],
 )
 def test_cron_jobs_fire_when_the_architecture_says(
@@ -326,3 +336,26 @@ def test_backup_failure_is_isolated_and_alerted(
 def test_worker_never_runs_live_in_tests(settings: Settings) -> None:
     assert settings.publish_mode.value != "live"
     assert date(2026, 11, 24)  # keep the date import honest for readers of the fixtures above
+
+
+def test_discovery_runs_nightly_inside_its_jitter_window(settings: Settings) -> None:
+    after = datetime(2026, 11, 28, 12, 0, tzinfo=NY)
+    for _ in range(5):
+        nxt = fire(settings, "campaign_discovery", after)
+        start = datetime(2026, 11, 28, 22, 30, tzinfo=NY)
+        assert start <= nxt <= start + timedelta(minutes=settings.app.discovery.jitter_minutes)
+
+
+def test_chat_watch_alerts_once_an_hour_when_the_recorder_is_silent(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, session: Session
+) -> None:
+    from clipforge.scheduler.worker import job_chat_watch
+
+    ctx = make_ctx(settings, engine, notifier)
+    job_chat_watch(ctx)
+    job_chat_watch(ctx)
+    found = list(
+        session.scalars(select(EventRow).where(EventRow.entity == "alert", EventRow.to_state == "chat_stopped"))
+    )
+    assert len(found) == 1
+    assert "never run" in found[0].detail

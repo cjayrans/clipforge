@@ -67,12 +67,22 @@ TARGETS: dict[str, Target] = {
     "clip relayout": Target("pipeline", "relayout_clips", "feat/reframe"),
     "worker": Target("scheduler.worker", "run_worker", "Phase 1 D (feat/ops)"),
     "bot": Target("review.bot", "run_bot", "Phase 1 D (feat/ops)"),
+    "chat": Target("chat.recorder", "run_chat", "feat/finder-v3"),
     "report weekly": Target("track.reports", "weekly_report", "Phase 1 D (feat/ops)"),
     "report moments": Target("track.moments", "moments_report", "feat/moment-selection"),
     "export-reconcile": Target("track.reconcile", "export_csv", "Phase 1 D (feat/ops)"),
     "import-reconcile": Target("track.reconcile", "import_csv", "Phase 1 D (feat/ops)"),
     "run --once": Target("pipeline", "run_once", "Phase 2 (P2.2)"),
     "post repair": Target("publish.repair", "repair_failed_posts", "Phase 3 (fix/post-status-parsing)"),
+    "post metrics": Target("track.moments", "set_post_metrics", "feat/moments-v2"),
+    "source shadow-rank": Target("rank.shadow", "shadow_rank", "feat/moments-v2"),
+    "campaign pause": Target("ingest.registry", "set_campaign_status", "feat/finder-v3"),
+    "campaign resume": Target("ingest.registry", "set_campaign_status", "feat/finder-v3"),
+    "discover run": Target("crweb.ops", "discover_run", "feat/finder-v3"),
+    "report gaps": Target("track.gaps_report", "report_gaps", "feat/finder-v3"),
+    "cr login": Target("crweb.ops", "login", "feat/finder-v3"),
+    "cr inspect": Target("crweb.ops", "inspect", "feat/finder-v3"),
+    "cr resume": Target("crweb.ops", "resume", "feat/finder-v3"),
 }
 
 EXIT_NOT_IMPLEMENTED = 3
@@ -152,12 +162,16 @@ report_app = typer.Typer(no_args_is_help=True, help="Reports.")
 db_app = typer.Typer(no_args_is_help=True, help="Database maintenance.")
 post_app = typer.Typer(no_args_is_help=True, help="Posts.")
 clip_app = typer.Typer(no_args_is_help=True, help="Rendered clips.")
+discover_app = typer.Typer(no_args_is_help=True, help="Campaign discovery (public Content Rewards directory).")
+cr_app = typer.Typer(no_args_is_help=True, help="The Content Rewards browser profile (contentrewards.com only).")
 app.add_typer(campaign_app, name="campaign")
 app.add_typer(source_app, name="source")
 app.add_typer(report_app, name="report")
 app.add_typer(db_app, name="db")
 app.add_typer(post_app, name="post")
 app.add_typer(clip_app, name="clip")
+app.add_typer(discover_app, name="discover")
+app.add_typer(cr_app, name="cr")
 
 
 @app.callback()
@@ -204,6 +218,18 @@ def campaign_end(ctx: typer.Context, campaign_id: int) -> None:
     _delegate(ctx, "campaign end", campaign_id, CampaignStatus.ENDED)
 
 
+@campaign_app.command("pause")
+def campaign_pause(ctx: typer.Context, campaign_id: int) -> None:
+    """Pause a campaign: nothing is downloaded, clipped or published for it until it is resumed."""
+    _delegate(ctx, "campaign pause", campaign_id, CampaignStatus.PAUSED)
+
+
+@campaign_app.command("resume")
+def campaign_resume(ctx: typer.Context, campaign_id: int) -> None:
+    """Re-activate a paused or drained campaign (check its rules first: `cf report gaps`)."""
+    _delegate(ctx, "campaign resume", campaign_id, CampaignStatus.ACTIVE)
+
+
 @campaign_app.command("check")
 def campaign_check(ctx: typer.Context, campaign_id: int) -> None:
     """Apply the campaign filter in config (campaign_filter) to a registered campaign. Exits 1 if any check fails."""
@@ -241,6 +267,36 @@ def source_facecam(
     _delegate(ctx, "source facecam", source_id, redetect=redetect, store=not no_store, debug_image=debug_image)
 
 
+@source_app.command("shadow-rank")
+def source_shadow_rank(
+    ctx: typer.Context,
+    source_id: int,
+    report: Annotated[Path, typer.Option(help="Markdown report to write.")],
+    full: Annotated[bool, typer.Option("--full", help="Download the whole VOD again to a scratch dir.")] = False,
+    compare_clips: Annotated[
+        str, typer.Option(help="Clip ids picked before, to compare against (e.g. 24-31 or 24,25,26).")
+    ] = "",
+    ledger_url: Annotated[
+        str | None,
+        typer.Option(
+            help="Live database URL when running on a copy: its monthly cap and pause flag are enforced and this "
+            "run's cost rows are appended to it (pointing it at the same database counts the run twice: safe)."
+        ),
+    ] = None,
+) -> None:
+    """Rank a source with the current moment logic WITHOUT writing candidates, and write a comparison report."""
+    _delegate(
+        ctx,
+        "source shadow-rank",
+        source_id,
+        report=report,
+        full=full,
+        compare_clips=compare_clips,
+        ledger_url=ledger_url,
+        with_session=False,
+    )
+
+
 @source_app.command("retry")
 def source_retry(ctx: typer.Context, source_id: int) -> None:
     """Put a failed source back in the queue; the next nightly run downloads it again."""
@@ -265,6 +321,38 @@ def post_repair(
         console.print("dry run: nothing changed. Add --apply to repair.")
     if any(not r.ok for r in results):
         raise typer.Exit(EXIT_CHECK_FAILED)
+
+
+@post_app.command("metrics")
+def post_metrics(
+    ctx: typer.Context,
+    post_id: int,
+    watch_time: Annotated[float | None, typer.Option(help="Average watch time in seconds.")] = None,
+    completion: Annotated[float | None, typer.Option(help="Completion rate, 0-1 or a percentage.")] = None,
+    shares: Annotated[int | None, typer.Option(help="Shares (TikTok) or sends (Instagram).")] = None,
+    likes: Annotated[int | None, typer.Option(help="Likes.")] = None,
+    views_24h: Annotated[int | None, typer.Option("--views-24h", help="Views 24 h after publishing.")] = None,
+    views_72h: Annotated[int | None, typer.Option("--views-72h", help="Views 72 h after publishing.")] = None,
+) -> None:
+    """Enter a post's viewer-response numbers from the platform's analytics (for ranker calibration)."""
+    from clipforge.track.moments import MetricsError
+
+    try:
+        text = _delegate(
+            ctx,
+            "post metrics",
+            post_id,
+            watch_time_s=watch_time,
+            completion=completion,
+            shares=shares,
+            likes=likes,
+            views_24h=views_24h,
+            views_72h=views_72h,
+        )
+    except MetricsError as exc:
+        err.print(f"[red]{exc}[/red]")
+        raise typer.Exit(EXIT_CHECK_FAILED) from exc
+    console.print(text)
 
 
 @clip_app.command("relayout")
@@ -307,6 +395,12 @@ def bot(ctx: typer.Context) -> None:
     _delegate(ctx, "bot", with_session=False)
 
 
+@app.command("chat")
+def chat(ctx: typer.Context) -> None:
+    """Record chat of the live streamers of active campaigns (read-only, anonymous Twitch IRC)."""
+    _delegate(ctx, "chat", with_session=False)
+
+
 @app.command("run")
 def run(
     ctx: typer.Context,
@@ -334,6 +428,46 @@ def report_weekly(ctx: typer.Context) -> None:
 def report_moments(ctx: typer.Context) -> None:
     """Per-archetype performance of moment-ranked clips (fills due 24 h / 72 h views from snapshots first)."""
     _delegate(ctx, "report moments")
+
+
+@report_app.command("gaps")
+def report_gaps(
+    ctx: typer.Context,
+    since: Annotated[str, typer.Option("--since", help="Window, e.g. 7d, 48h, 2w.")] = "7d",
+) -> None:
+    """Campaign rules we could not support, by category, sorted by the money they blocked."""
+    typer.echo(_delegate(ctx, "report gaps", since))
+
+
+@discover_app.command("run")
+def discover_run(
+    ctx: typer.Context,
+    dry_run: Annotated[bool, typer.Option("--dry-run/--live", help="Dry run: check rules, join nothing.")] = True,
+    out: Annotated[Path | None, typer.Option(help="Also write the report (markdown) here.")] = None,
+) -> None:
+    """Read the public directory, check every visible rule of matching campaigns, and say what would be joined.
+    `--live` also records the results, logs rule gaps and joins (paced, contentrewards.com only, when enabled)."""
+    typer.echo(_delegate(ctx, "discover run", dry_run, out, with_session=False))
+
+
+@cr_app.command("login")
+def cr_login(ctx: typer.Context) -> None:
+    """Open the browser profile on the login page; log in by hand, then close the window. Use `make cr-login`."""
+    _delegate(ctx, "cr login", with_session=False)
+
+
+@cr_app.command("inspect")
+def cr_inspect(
+    ctx: typer.Context, url: str, out: Annotated[Path | None, typer.Option(help="Output JSON path.")] = None
+) -> None:
+    """Read-only: dump a contentrewards.com page's structure to check config/crweb_selectors.yaml."""
+    _delegate(ctx, "cr inspect", url, out, with_session=False)
+
+
+@cr_app.command("resume")
+def cr_resume(ctx: typer.Context) -> None:
+    """Clear the automation halt (after a CAPTCHA, login prompt or unexpected page was dealt with)."""
+    _delegate(ctx, "cr resume")
 
 
 @app.command("export-reconcile")
@@ -378,7 +512,7 @@ def status(ctx: typer.Context) -> None:
     table.add_row("database", str(settings.db_path))
     table.add_row("pipeline", f"[red]paused: {paused}[/red]" if paused else "running")
     table.add_row("spend (month)", f"${mtd:.2f} of ${settings.app.monthly_api_cap_usd:.2f}")
-    for name in ("worker", "bot"):
+    for name in ("worker", "bot", "chat"):
         age = heartbeat.age_s(settings.heartbeat_dir, name)
         table.add_row(f"{name} heartbeat", "never" if age is None else f"{age:.0f}s ago")
     table.add_row("campaigns", _counts(campaigns))

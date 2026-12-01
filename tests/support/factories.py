@@ -22,6 +22,7 @@ from clipforge.db import (
     SourceRow,
     SubmissionRow,
 )
+from clipforge.ingest.models import campaign_row_values
 from clipforge.schemas import ApprovalDecision, CampaignIn, CampaignStatus, Platform, slugify
 
 _seq = itertools.count(1)
@@ -52,8 +53,7 @@ class Factory:
 
     def campaign(self, *, status: str = "active", **overrides: Any) -> CampaignRow:
         c = campaign_in(**overrides)
-        data = c.model_dump(mode="json")
-        data["platform_marketplace"] = data.pop("marketplace")
+        data = campaign_row_values(c)
         return self._add(CampaignRow(slug=slugify(c.name), status=CampaignStatus(status), **data))
 
     def source(self, campaign: CampaignRow | None = None, **overrides: Any) -> SourceRow:

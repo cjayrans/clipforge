@@ -35,6 +35,7 @@ from clipforge.publish.dispatcher import (
     poll_pending_posts,
     url_poll_due,
 )
+from clipforge.publish.queries import lineage
 from clipforge.publish.repair import repair_failed_posts
 from clipforge.publish.upload_post import BASE_URL, UploadPostClient
 from clipforge.schemas import ApprovalDecision, ClipState, Platform, PostState, RejectReason
@@ -293,14 +294,14 @@ def test_political_campaign_never_goes_to_tiktok(factory: Factory, session: Sess
     clip = approved_clip(factory, session, is_political=True, allowed_platforms=["tiktok", "instagram", "youtube", "x"])
     arm(factory)
     dispatch_due_slots(session, settings, FIRST_SLOT)
-    assert [p.platform for p in posts(session, clip)] == [Platform.INSTAGRAM]
+    assert {p.platform for p in posts(session, clip)} == {Platform.INSTAGRAM, Platform.YOUTUBE}
 
 
 def test_platform_outside_the_account_set_is_not_used(factory: Factory, session: Session, settings: Settings) -> None:
     clip = approved_clip(factory, session, allowed_platforms=["tiktok", "instagram", "youtube", "x"])
     arm(factory)
-    dispatch_due_slots(session, settings, FIRST_SLOT)  # account gaming-1 only enables tiktok and instagram
-    assert {p.platform for p in posts(session, clip)} == {Platform.TIKTOK, Platform.INSTAGRAM}
+    dispatch_due_slots(session, settings, FIRST_SLOT)  # account gaming-1 enables tiktok, instagram and youtube, not x
+    assert {p.platform for p in posts(session, clip)} == {Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE}
 
 
 def test_same_file_never_posted_twice_to_a_platform(factory: Factory, session: Session, settings: Settings) -> None:
@@ -870,3 +871,82 @@ def test_rejection_by_upload_post_fails_the_post(
     (post,) = posts(session, clip)
     assert post.state is PostState.FAILED
     assert "x_err" in (post.error or "")
+
+
+def test_campaign_rules_are_checked_again_before_posting(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """Invariant 13 (review B3): an approved clip that breaks its campaign's length rule is refused, nothing posts."""
+    clip = approved_clip(factory, session, max_clip_s=20)  # the clip is 35 s
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    refused = [e.detail for e in alerts_of(session, "gate_refused")]
+    assert any("at most 20s" in d for d in refused)
+
+
+def test_an_overlay_campaign_without_the_render_manifest_is_refused(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    overlay = {
+        "path": "campaigns/assets/x/o.png",
+        "position": {"x_pct": 50, "y_pct": 30},
+        "scale": 0.5,
+        "full_duration": True,
+    }
+    clip = approved_clip(factory, session, overlay=overlay)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("render manifest" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def _recent_only(factory: Factory, session: Session, recorded_at: datetime | None) -> ClipRow:
+    from clipforge.schemas import CampaignRule, RuleCategory, RuleVerdict
+
+    rule = CampaignRule(text="Only clips from the last 7 days", category=RuleCategory.RECENCY_WINDOW,
+                        capability="recency_days", params={"days": 7}, verdict=RuleVerdict.SUPPORTED)  # fmt: skip
+    clip = approved_clip(factory, session, recent_vod_days=7, allow_stream_download=True, rules=[rule.model_dump()])
+    lineage(session, clip).source.recorded_at = recorded_at
+    session.flush()
+    return clip
+
+
+def test_footage_older_than_the_campaigns_window_is_never_posted(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """Invariant 13 (review B3): a discovered recent-only campaign; the VOD is 35 days old at the slot."""
+    clip = _recent_only(factory, session, FIRST_SLOT - timedelta(days=35))
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("35 days old" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def test_unknown_recording_time_on_a_discovered_recent_only_campaign_is_refused(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    clip = _recent_only(factory, session, None)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip) == []
+    assert any("recording time is unknown" in e.detail for e in alerts_of(session, "gate_refused"))
+
+
+def test_recent_footage_still_posts(factory: Factory, session: Session, settings: Settings) -> None:
+    clip = _recent_only(factory, session, FIRST_SLOT - timedelta(days=2))
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    assert posts(session, clip)
+
+
+def test_each_post_records_the_publish_mode_it_was_made_in(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    """finder-v3: auto-submit reads this (only posts made in live mode are ever submitted)."""
+    clip = approved_clip(factory, session)
+    arm(factory)
+    dispatch_due_slots(session, settings, FIRST_SLOT)
+    made = posts(session, clip)
+    assert made
+    assert {p.publish_mode for p in made} == {settings.publish_mode.value}

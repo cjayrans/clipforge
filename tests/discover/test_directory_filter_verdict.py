@@ -1,0 +1,168 @@
+# ruff: noqa: E501  (rule fixtures read best one per line)
+"""Directory and campaign page parsing (synthetic pages), the screen, and the code-side rule verdicts."""
+
+from __future__ import annotations
+
+import pytest
+
+from clipforge.config import AccountFacts, DiscoveryConfig
+from clipforge.discover.directory import DirectoryError, parse_detail, parse_directory
+from clipforge.discover.filter import best_rate, screen_detail, screen_listing
+from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge, quote_found
+from clipforge.schemas import Platform, RuleVerdict
+from tests.discover.pages import card, detail_page, directory, url
+
+OURS = [Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE]
+CFG = DiscoveryConfig(enabled=True, niche_keywords=["gta 6", "gta vi"], min_rate_per_1k=0.75, min_budget_left_pct=40)
+PAGE = (
+    "Clip Streamer A's GTA 6 streams from twitch.tv/streamer_a. Only clips from the last 7 days. "
+    "Every caption must include #StreamerA. Clips 15-60 seconds. No spoilers. Accounts need 40% US audience. "
+    "Must use the official sound. Keep posts up for 30 days."
+)
+
+
+def test_directory_cards_parse_and_bad_pages_raise() -> None:
+    listings = parse_directory(directory(card("a"), card("b", payoutSortRaw=0.5)))
+    assert [lst.campaign_id for lst in listings] == ["a", "b"]
+    a = listings[0]
+    assert a.url == url("a")
+    assert a.hosted_on == "contentrewards"
+    assert a.budget_left_pct == pytest.approx(80.0)
+    with pytest.raises(DirectoryError):
+        parse_directory("<html>no data</html>")
+
+
+def test_detail_page_merges_both_campaign_objects() -> None:
+    lst = parse_directory(directory(card("a")))[0]
+    d = parse_detail(detail_page("a", description=PAGE), lst)
+    assert d.accepting
+    assert d.content_types == ["clipping"]
+    assert [(p.platform, p.rate_per_1k, p.max_payout_usd) for p in d.payouts][0] == ("tiktok", 1.0, 100.0)
+    assert (d.hidden_requirements, d.hidden_references) == (1, 2)
+    assert "twitch.tv/streamer_a" in d.page_text
+    assert best_rate(d, OURS) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("over", "reason"),
+    [
+        ({"title": "Cooking show clips", "description": "food", "category": "Food"}, "not the niche"),
+        ({"payoutSortRaw": 0.5}, "rate"),
+        ({"budgetSpentRaw": 4000.0}, "budget left 20%"),
+        ({"platforms": ["facebook"]}, "none of our platforms"),
+        ({"requiresApplication": True}, "application"),
+        ({"type": "bounty"}, "per-view"),
+    ],
+)
+def test_screen_listing_thresholds(over: dict[str, object], reason: str) -> None:
+    lst = parse_directory(directory(card("a", **over)))[0]
+    s = screen_listing(lst, CFG, OURS)
+    assert not s.ok
+    assert any(reason in r for r in s.reasons)
+
+
+def test_screen_detail_needs_stream_clipping_accepting_and_rate() -> None:
+    lst = parse_directory(directory(card("a")))[0]
+    good = parse_detail(detail_page("a", description=PAGE), lst)
+    assert screen_detail(good, CFG, OURS, "stream_clipping").ok
+    assert not screen_detail(good, CFG, OURS, "sound").ok
+    closed = parse_detail(detail_page("a", description=PAGE, status="paused"), lst)
+    assert "not accepting" in screen_detail(closed, CFG, OURS, "stream_clipping").reasons[0]
+    cheap = parse_detail(detail_page("a", description=PAGE, payouts=[("tiktok", 50, 100, 1000)]), lst)
+    assert not screen_detail(cheap, CFG, OURS, "stream_clipping").ok
+
+
+CTX = JudgeContext(page_text=PAGE, our_platforms=OURS, facts=AccountFacts())
+
+
+def rule(text: str, cap: str | None, category: str = "other", **params: object) -> ExtractedRule:
+    return ExtractedRule(text=text, category=category, capability=cap, params=dict(params))
+
+
+@pytest.mark.parametrize(
+    ("r", "verdict"),
+    [
+        (rule("twitch.tv/streamer_a", "twitch_vods", "footage_source", channels=["streamer_a"]), RuleVerdict.SUPPORTED),
+        (rule("Only clips from the last 7 days", "recency_days", "recency_window", days=7), RuleVerdict.SUPPORTED),
+        (rule("Every caption must include #StreamerA", "caption_text", "caption_tags", texts=["#StreamerA"]), RuleVerdict.SUPPORTED),
+        (rule("Clips 15-60 seconds", "clip_length", "clip_length", min_s=15, max_s=60), RuleVerdict.SUPPORTED),
+        (rule("No spoilers", "banned_topics", "banned_content", topics=["spoilers"]), RuleVerdict.SUPPORTED),
+        (rule("Keep posts up for 30 days", "never_delete_posts", "posting_limits", days=30), RuleVerdict.SUPPORTED),
+        (rule("Must use the official sound", "required_sound", "audio_requirements"), RuleVerdict.UNSUPPORTED),
+        (rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), RuleVerdict.UNCLEAR),
+        (rule("Clips must be at least two minutes", "clip_length", "clip_length", min_s=120), RuleVerdict.UNCLEAR),
+        (rule("twitch.tv/streamer_a", "twitch_vods", "footage_source", channels=["Not A Login!"]), RuleVerdict.UNCLEAR),
+        (rule("No spoilers", "banned_topics", "banned_content", topics=["politics"]), RuleVerdict.UNSUPPORTED),
+        (rule("No spoilers", None, "banned_content"), RuleVerdict.UNSUPPORTED),
+    ],
+)  # fmt: skip
+def test_verdicts_are_decided_in_code(r: ExtractedRule, verdict: RuleVerdict) -> None:
+    got = judge(r, CTX)
+    assert got.verdict is verdict, got.why
+    if verdict is not RuleVerdict.SUPPORTED:
+        assert got.why
+        assert got.enhancement
+
+
+def test_invented_quote_is_unclear_and_model_unclear_is_unclear() -> None:
+    made_up = judge(rule("You must post 5 clips a day", "max_posts_per_day", count=5), CTX)
+    assert made_up.verdict is RuleVerdict.UNCLEAR
+    assert "not on the campaign page" in made_up.why
+    unsure = ExtractedRule(text="No spoilers", category="banned_content", capability="banned_topics",
+                           params={"topics": ["spoilers"]}, unclear=True, why="refers to a doc")  # fmt: skip
+    assert judge(unsure, CTX).verdict is RuleVerdict.UNCLEAR
+
+
+def test_account_facts_decide_audience_rules() -> None:
+    r = rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40)
+    ok = JudgeContext(page_text=PAGE, our_platforms=OURS, facts=AccountFacts(tier1_audience_pct=55))
+    low = JudgeContext(page_text=PAGE, our_platforms=OURS, facts=AccountFacts(tier1_audience_pct=30))
+    assert judge(r, ok).verdict is RuleVerdict.SUPPORTED
+    assert judge(r, low).verdict is RuleVerdict.UNSUPPORTED
+
+
+def test_quotes_match_ignoring_case_spacing_and_ellipsis() -> None:
+    assert quote_found("CLIP streamer a's  gta 6 streams", PAGE)
+    assert quote_found("Only clips ... last 7 days", PAGE)
+    assert not quote_found("Only clips from the last 14 days", PAGE)
+
+
+def test_verdicts_never_guess_and_policy_quotes_must_fit() -> None:
+    """Review S1/S2: no invented recency or length; a policy capability needs a quote that reads like it."""
+    page = PAGE + " Use the trending sound. Make it funny. Recent streams only. Keep it short."
+    ctx = JudgeContext(page_text=page, our_platforms=OURS, facts=AccountFacts())
+    assert judge(rule("Recent streams only", "recency_days", "recency_window"), ctx).verdict is RuleVerdict.UNCLEAR
+    assert judge(rule("Keep it short", "clip_length", "clip_length"), ctx).verdict is RuleVerdict.UNCLEAR
+    assert (
+        judge(ExtractedRule("Use the trending sound", "other", "copy_style", {"text": "trending sound"}), ctx).verdict
+        is RuleVerdict.UNCLEAR
+    )
+    assert (
+        judge(ExtractedRule("Make it funny", "other", "copy_style", {"text": "funny"}), ctx).verdict
+        is RuleVerdict.SUPPORTED
+    )
+    assert judge(rule("Make it funny", "never_delete_posts"), ctx).verdict is RuleVerdict.UNCLEAR
+
+
+AFTER = "Clip Streamer C's GTA 6 streams. Check the requirement doc for more details. Use the official sound."
+
+
+def test_only_after_join_unclear_rules_are_deferred() -> None:
+    ctx = JudgeContext(page_text=AFTER + " " + PAGE, our_platforms=OURS, facts=AccountFacts())
+    no_login = judge(rule("Clip Streamer C's GTA 6 streams", "twitch_vods", "footage_source"), ctx)
+    assert no_login.verdict is RuleVerdict.UNCLEAR
+    assert no_login.deferred
+    doc = ExtractedRule(
+        "Check the requirement doc for more details", "other", None, unclear=True, why="a doc we cannot see"
+    )
+    assert judge(doc, ctx).deferred
+    flagged = ExtractedRule("Clip Streamer C's GTA 6 streams", "other", None, unclear=True, why="?", after_join=True)
+    assert judge(flagged, ctx).deferred
+    # never deferred: unsupported, invented quotes, missing account facts, ambiguous rules
+    assert not judge(rule("Use the official sound", "required_sound", "audio_requirements"), ctx).deferred
+    assert not judge(rule("Check the requirement doc, then post daily", "twitch_vods", channels=[]), ctx).deferred
+    facts = judge(rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), ctx)
+    assert facts.verdict is RuleVerdict.UNCLEAR
+    assert not facts.deferred
+    vague = ExtractedRule("Use the official sound", "other", None, unclear=True, why="which sound?")
+    assert not judge(vague, ctx).deferred

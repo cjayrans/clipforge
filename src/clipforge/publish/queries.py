@@ -7,13 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from clipforge.db import ApprovalRow, CampaignRow, CandidateRow, ClipRow, SourceRow
-from clipforge.schemas import Approval, Campaign, CampaignIn, Platform
+from clipforge.schemas import Approval, Campaign, Platform
 
 
 @dataclass(frozen=True)
@@ -38,10 +37,10 @@ def lineage(session: Session, clip: ClipRow) -> Lineage:
 
 
 def campaign_model(row: CampaignRow) -> Campaign:
-    """CampaignRow -> schemas.Campaign (the `marketplace` field is stored as `platform_marketplace`)."""
-    data: dict[str, Any] = {name: getattr(row, name) for name in CampaignIn.model_fields if name != "marketplace"}
-    data["marketplace"] = row.platform_marketplace
-    return Campaign.model_validate({**data, "id": row.id, "status": row.status, "created_at": row.created_at})
+    """CampaignRow -> schemas.Campaign (one conversion for every module: ingest.models.campaign_from_row)."""
+    from clipforge.ingest.models import campaign_from_row
+
+    return campaign_from_row(row)
 
 
 def approvals_for(session: Session, clip_id: int) -> list[Approval]:

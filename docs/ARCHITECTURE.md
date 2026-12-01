@@ -2,11 +2,19 @@
 
 ## 1. Overview
 
-One Docker image, two long-running services on the operator's Intel MacBook:
+One Docker image, three long-running services on the operator's Intel MacBook (plus a one-time login service):
 
 - `worker`: APScheduler process that runs the nightly pipeline, the evening slot dispatcher, URL polling, reports,
   backups, and view snapshots.
 - `bot`: Telegram long-polling process for approvals, arming, submission marking and reconciliation.
+- `chat` (finder-v3): read-only Twitch chat recorder (`cf chat`, chat/). `cr-login` (compose profile `login`):
+  one-time Content Rewards login in the browser profile via noVNC on 127.0.0.1:6080 (`make cr-login`).
+
+finder-v3 loop (2026-11-27): discover/ (nightly directory read, rule extraction, verdicts in code, campaign JSON,
+rule gaps) -> crweb/ (contentrewards.com only: join, full brief, auto-submit, rejection reasons; paced, halts on
+CAPTCHA/login) -> chat/ (records chat, links an ended stream to its VOD, registers it) -> rank/crowd/ (viewer
+clips + chat spikes + Gemini skim -> Gemini watches -> blend) -> render/QA (+ campaign rule check) -> Telegram
+approval -> armed evening slot -> publish (+ campaign rule check) -> auto-submit.
 
 Both share `./data` (SQLite DB, media) and `./config` (YAML). They communicate only through the database (no IPC).
 
@@ -77,7 +85,9 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
   JSON may call it `required_caption_tags`: text every caption ends with, hashtags or a link); `copy_style_notes`
   (tone for the copy prompt); `stream_channels` (Twitch logins whose VODs/clips may be downloaded);
   `max_source_minutes` (download only the first N minutes of a stream source); `moment_profile` (name of a file in
-  `config/moment_profiles/`: switches ranking to the moment ranker, §4.3).
+  `config/moment_profiles/`: switches ranking to the moment ranker, §4.3). `apply_campaign_defaults` fills an unset
+  `moment_profile` on a game campaign from config `default_moment_profiles[footage_mode]` (default `streamer_stream`
+  -> `gta6-streamer`) before validation; talk campaigns keep the transcript-window ranker.
 - `download.py`: only `sources` rows. Handlers by host: Google Drive (`gdown`), Dropbox (`?dl=1`), direct HTTP; Twitch VOD/clip
   (`yt-dlp`) only when the source's campaign has `allow_stream_download=true`; with `stream_channels` the metadata is
   read first and a video from another channel (or a VOD still live) is refused before any media is fetched; with
@@ -87,11 +97,22 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
 - `inbox.py`: watches `inbox/<campaign_slug>/` for files Carson drops in by hand (footage the campaign supplied as a download he
   made himself); registers each as a source with `url = file://inbox/...` after confirming the campaign is active.
 - Twitch VODs expire (up to 60 days) and Twitch clips are ≤ 60 s: register the source early, download once, keep the hash.
-- Purge job deletes source media 7 days after all its candidates are terminal.
+- Purge job deletes source media 7 days after all its candidates are terminal. moments-v2: the nightly run also deletes
+  a RANKED source's file as soon as nothing is pending (`ingest/purge.purge_if_done`); unrendered candidates expire 3
+  days after ranking. Before a download, `ingest/disk.py` checks free space (Twitch: the VOD's size from yt-dlp
+  metadata) plus `min_free_gb`.
+- VOD proposals (moments-v2, `ingest/twitch_helix.py`): a nightly job (00:30) looks up recent archive VODs of each
+  campaign's `stream_channels` with the official Twitch Helix API (app token; only campaigns with
+  `auto_propose_vods`, `allow_stream_download` and `recent_vod_days`) and writes at most 2 `vod_proposals` per campaign.
+  The bot sends each with Add / Dismiss; only Add registers the URL (`registry.add_source`). Nothing is registered
+  or downloaded automatically.
 
 ### 4.2 transcribe
 - Extract audio: `ffmpeg -i in -vn -ac 1 -ar 16000 -b:a 32k out.mp3` (~14 MB per hour).
-- Chunk to < 24 MB (≈ 95 min) with 2 s overlap; merge words, de-duplicate overlap by timestamp.
+- Chunk to ~30 min (always < 24 MB) with a 45 s overlap. One `silencedetect` pass moves cuts into silences and puts
+  the stitch seam in a silence inside each overlap; words are merged onto one global timeline (each word once, then
+  duplicates removed by text + timestamp). Signals, the content pass, candidate windows and clip cuts all use this
+  global timeline and the full source file, never a chunk (tests in `tests/rank/test_boundaries.py`).
 - Groq: `client.audio.transcriptions.create(model="whisper-large-v3-turbo", response_format="verbose_json",
   timestamp_granularities=["word","segment"])`. Docs: https://console.groq.com/docs/speech-to-text
   (the docs page has a conflicting code comment about `json` vs `verbose_json` — verify word timestamps in a test).
@@ -109,21 +130,36 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
   youtube_title (≤ 60 chars), captions per platform. `compliance.normalize_caption` then forces `#ad` first, appends
   required campaign tags, strips URLs for X, enforces platform length limits.
 - Prompts live in `prompts/*.md` with a `version:` header; the version is stored on each candidate.
-- Moment ranker (campaigns with `moment_profile`; research in `docs/research/clipping-gta6-moment-types.md`). All
-  niche knowledge is in the profile YAML (`config/moment_profiles/<name>.yaml`, `rank/profile.py`): archetypes,
-  weights + `weights_version`, window rules, signal thresholds, word lists, gates, skip rules, review flags.
-  - `media_signals.py`: two cheap ffmpeg passes over the whole source: per-second RMS loudness (`astats`) and
-    keyframe-only frame difference (`signalstats` YDIF). A failed pass degrades to transcript-only signals.
-  - `signals.py` (pure): triggers (motion spike, loud sound without speech, silence beat, cue phrase, chat mention)
-    and reactions (stressed exclamation, laughter, loud speech); z-scores against a trailing median/MAD baseline.
-  - `moments.py` (pure): gate `trigger_reaction` (a reaction within 3 s of a trigger, or no candidate), window rules
-    (2-5 s before the trigger, payoff chain, 12-35 s target, 45 s cap), gate `dead_footage` (low loudness spread and
-    no motion), overlap removal, top 40 by pre-score.
-  - `moment_score.py`: Haiku forced tool `score_moments` (archetype, reaction/event/setup/absurdity 0-10, window,
-    skip/review flags, one-line reason); gates `brief`, `skip_rules` (reject or penalize, e.g. cutscene policy) and
-    `min_score`; weighted score → `Candidate.score`; the model's window only if it obeys the rules. Review flags
-    (sexual/graphic) never reject: the Telegram preview shows "CHECK BEFORE APPROVING". The archetype and reason go
-    to the copy prompt as `$moment_note`.
+- Moment ranker v2 (campaigns with `moment_profile`; research in `docs/research/clipping-gta6-moment-types.md`). All
+  niche knowledge is in the profile YAML (`config/moment_profiles/<name>.yaml`, `rank/profile.py`): the moment
+  catalogue (archetypes with examples and signs: examples of what good looks like, never a list of allowed moments),
+  the reject list, the six-part rubric (hook, arc, arousal, sendability, clarity, density) with weights and
+  `weights_version`, window rules, content-pass and vision settings, signal thresholds, word lists, skip rules and
+  review flags.
+  - `content_pass.py`: the whole transcript in 12 min segments with 2 min overlap, Haiku forced tool
+    `propose_moments` (start, end, trigger, payoff, archetype or `other`, confidence, reason); quiet and deadpan
+    moments included; proposals deduplicated on the global timeline (a whole proposal beats one cut at a segment
+    edge).
+  - `media_signals.py` / `signals.py` / `moments.py`: cheap loudness/motion/transcript signals over the whole source
+    propose more candidates (trigger + reaction pairs, strong reactions alone). Signals are evidence only: nothing is
+    dropped for being quiet, and the old trigger+reaction requirement is gone.
+  - `candidates.py`: content and signal candidates merged by overlap, `found_by` content / signals / both.
+  - `moment_score.py`: Haiku forced tool `score_moments`, 8 candidates per call (by candidate, never by time slice),
+    each with 30 s of transcript before and after; six rubric scores, `has_trigger` / `has_payoff`, window, skip /
+    review flags, reason. Gates `brief`, `skip_rules` (publisher policy), `content` (clear trigger and payoff),
+    `window` (a moment that cannot fit 45 s is dropped, never cut), `min_score`. Window: open on the most
+    interesting beat a stranger can follow, no dead air, end right after the payoff, 15-30 s target, 45 s cap; a
+    payoff past the window extends it.
+  - `vision.py`: keyframes (one per 2.5 s, max 8, plus facecam crops) of the best 12 go to Haiku as image blocks
+    (forced tool `judge_frames`): visible event / payoff / reaction, scene, spoiler and graphic risk; corrected rubric
+    scores replace the transcript ones; findings map to profile skip rules / review flags. Cost per candidate is
+    recorded.
+  - Copy (Sonnet) is written only for the candidates the nightly run picks to render, across all sources.
+  - Review flags (sexual/graphic) never reject: the Telegram preview shows "CHECK BEFORE APPROVING", plus the rubric
+    scores, `found_by` and the frames verdict.
+  - Calibration: candidates store the rubric scores, `found_by`, vision result, archetype and weights version; posts
+    take watch time, completion, shares/sends and likes (`cf post metrics`); `cf report moments` shows rubric
+    correlations from 20 posts. `cf source shadow-rank` ranks a source without writing candidates and reports.
 - `evals/`: harness that runs scoring on fixture transcripts and checks schema validity, top-k stability across
   repeated runs (Haiku/Sonnet 5.5 reject `temperature`, so there is no temperature 0), and ranking agreement with
   Carson's labels (`evals/labels.csv`, filled over time).
@@ -276,6 +312,11 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
 | weekly_learning | Sat 08:15 |
 | monthly_report | first Sun 08:00 |
 | heartbeat | every 60 s |
+| campaign_discovery (finder-v3) | `discovery.run_at` (22:30) + up to `jitter_minutes`; off unless `discovery.enabled` |
+| cr_submit | every 60 s; off unless `crweb.enabled` and selectors verified |
+| cr_rejections | Sat 07:30 |
+| chat_watch | every 5 min: alert (hourly) when chat recording is on and its heartbeat is stale |
+| weekly_gaps | Sun 09:00: rule-gap digest to Telegram + docs/reports/ |
 
 ### 4.9b pipeline (nightly orchestration, `pipeline.run_once`)
 `costs.guard()` → `scan_inbox` → sweeps (expire clips of drained/ended campaigns; recover clips a crashed re-render
@@ -287,6 +328,28 @@ alerted. `SpendCapReached` anywhere pauses the run (one pause event, delivered b
 first account set whose platforms the campaign allows (one clip per candidate), into
 `media/clips/<slug>/<account set>/r<stamp>/`. A render failure is retried once (next night), then the candidate
 expires. A run that produces no clips sends an alert saying why.
+
+### 4.9c finder-v3 modules
+- `discover/directory.py`: public pages over httpx (robots.txt, paced, contentrewards.com only), parsed from the
+  Next.js flight payload: cards (`availableBudgetRaw`, `payoutSortRaw`, `budgetSpentRaw`/`budgetTotalRaw`,
+  `creatorCountRaw`, `requiresApplication`, `type`) and campaign pages (`payouts` per platform, `status`,
+  `configuration.content.contentTypes`, `briefCounts` of requirements/files hidden until joining).
+- `discover/rules.py` (Sonnet structured output, prompt `rules_extract`) -> `discover/verdict.py` (pure, code
+  decides) using `discover/capabilities.py`; `campaign_gen.py` writes `data/campaigns/<slug>.json` and registers
+  through `compliance.assert_rules_all_supported` (ACTIVE) or PAUSED; `gaps.py` -> `rule_gaps`.
+- `crweb/browser.py` (Playwright persistent context in `data/browser/cr-profile`, stop rules), `pace.py`
+  (`cr_actions`), `join.py`, `submit.py`, `status.py`, `ops.py` (`cf cr login|inspect|resume`). Selectors in
+  `config/crweb_selectors.yaml` (generic UI, `verified: false` until checked with `cf cr inspect`).
+- `chat/irc.py` (TLS, anonymous `justinfan`, CAP tags/commands, PING/PONG, RECONNECT, join limiter; can only send
+  PASS/NICK/CAP/JOIN/PART/PONG), `chat/recorder.py` (Get Streams poll, `chat_streams`, gzip JSONL, gaps), 
+  `chat/link.py` (archive VOD with the stream's `stream_id` -> `registry.add_source`).
+- `rank/crowd/`: `clips.py` (Get Clips), `spikes.py`, `crowd.py`, `gemini_client.py` (Interactions API),
+  `media.py` (window cuts, skim chunks), `watch.py` (prompt `watch_moment`), `window.py` (cut rules), `skim.py`
+  (prompt `skim_moments`), `inputs.py`, `finder.py` (entry `find_moments`; `pipeline._rank_crowd`).
+- Tables (migration 0006): `discovered_campaigns`, `rule_gaps`, `cr_actions`, `chat_streams`; campaigns gain
+  `auto_register_vods`, `min_clip_s`, `max_clip_s`, `rules_json`, `source_page_url` and the `paused` status;
+  candidates gain `crowd_score`, `watched_score`, `crowd_json`, `gemini_json`; sources gain `recorded_at`;
+  posts gain `publish_mode` (the mode each post was made in; auto-submit only for `live`).
 
 ### 4.10 costs
 `costs.record(service, model, units, unit_kind)` using prices in config; `costs.guard()` raises `SpendCapReached`
@@ -307,6 +370,10 @@ when month-to-date ≥ `monthly_api_cap_usd`; pipeline catches it, pauses (`even
 | Telegram Bot API | Review UI | https://core.telegram.org/bots/api |
 | YouTube Data API v3 | View counts | https://developers.google.com/youtube/v3/docs/videos/list |
 | MediaPipe Face Detector | Reframing | https://ai.google.dev/edge/mediapipe/solutions/vision/face_detector/python |
+| Google Gemini (finder-v3) | Watching candidate windows, VOD skim | https://aistudio.google.com/docs/video-understanding (Interactions API; models, pricing, media-resolution, structured-output, tokens) |
+| Twitch IRC (finder-v3) | Read-only chat recording | https://dev.twitch.tv/docs/chat/irc |
+| Twitch Helix Get Clips / Get Streams / Get Videos | Viewer clips, go-live, VOD link | https://dev.twitch.tv/docs/api/reference/clips |
+| Content Rewards (finder-v3) | Directory, join, brief, submit | https://contentrewards.com/terms (Creator Terms) |
 
 ## 7. Deployment
 

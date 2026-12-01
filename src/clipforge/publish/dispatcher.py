@@ -23,7 +23,9 @@ evening). All state changes go through `db.transition()`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,10 +34,12 @@ from clipforge.compliance import (
     ComplianceError,
     ExistingPost,
     allowed_platforms,
+    assert_campaign_rules,
     assert_evening_armed,
     assert_human_approved,
     assert_slot_in_window,
     assert_unique_post,
+    normalize_caption,
 )
 from clipforge.config import AccountSet, Settings
 from clipforge.db import (
@@ -71,6 +75,7 @@ from clipforge.schemas import (
     PublishMode,
     PublishRequest,
     PublishResult,
+    RenderManifest,
     Slot,
 )
 
@@ -290,6 +295,38 @@ def assert_may_publish(session: Session, clip: ClipRow, evening: Evening) -> Non
     assert_human_approved(approvals_for(session, clip.id), clip.rendered_at)
 
 
+def assert_campaign_rules_for(
+    clip: ClipRow,
+    candidate: CandidateRow,
+    campaign: Campaign,
+    platforms: Sequence[Platform],
+    source_recorded_at: datetime | None = None,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Invariant 13 before publishing: the clip as it will go out (normalized captions, length, and for a campaign
+    with an overlay its render manifest) against the campaign's rules. An overlay campaign whose clip has no readable
+    manifest is refused."""
+    manifest: RenderManifest | None = None
+    if campaign.overlay is not None:
+        try:
+            manifest = RenderManifest.model_validate_json(
+                Path(clip.path).with_suffix(".manifest.json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError) as exc:
+            raise ComplianceError(13, f"render manifest of clip {clip.id} is missing or unreadable") from exc
+    captions: dict[Platform, str] = {}
+    for p in platforms:
+        try:
+            captions[p] = normalize_caption(caption_for(candidate, p), p, campaign)
+        except ComplianceError:
+            continue  # refused per platform below with its own alert (invariant 2), as before
+    assert_campaign_rules(
+        campaign, status=campaign.status, duration_s=clip.duration_s or 0.0, captions=captions, manifest=manifest,
+        source_recorded_at=source_recorded_at, now=now,
+    )  # fmt: skip
+
+
 def _fail_post(session: Session, post: PostRow, error: str) -> None:
     post.error = error[:1000]
     transition(session, post, PostState.FAILED, detail=error[:300])
@@ -480,6 +517,12 @@ def _dispatch_slot(
         alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, f"clip {clip.id} not published: {exc}")
         return []
     platforms = _eligible_platforms(settings, campaign, account)
+    try:
+        assert_campaign_rules_for(clip, lin.candidate, campaign, platforms, lin.source.recorded_at, now=now)  # inv. 13
+    except ComplianceError as exc:
+        _release(session, evening, clip, str(exc))
+        alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, f"clip {clip.id} not published: {exc}")
+        return []
     if not platforms:
         transition(session, clip, ClipState.EXPIRED, detail="no eligible platform")
         alerts.raise_alert(session, alerts.CLIP_EXPIRED, clip.id, f"clip {clip.id} has no eligible platform")
@@ -500,7 +543,10 @@ def _dispatch_slot(
                 alerts.raise_alert(session, alerts.GATE_REFUSED, clip.id, str(exc))
                 refused.add(platform)
                 continue
-            post = PostRow(clip_id=clip.id, clip_sha256=clip.sha256, platform=platform, slot_at=slot.at, created_at=now)
+            post = PostRow(
+                clip_id=clip.id, clip_sha256=clip.sha256, platform=platform, slot_at=slot.at, created_at=now,
+                publish_mode=settings.publish_mode.value,  # recorded once, when the post is made
+            )  # fmt: skip
             session.add(post)
             session.flush()
             post.request_id = str(post.id)

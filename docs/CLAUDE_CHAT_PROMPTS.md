@@ -38,7 +38,7 @@ Here is a clipping campaign brief I copied from [Content Rewards / Vyro]:
    words, length limits, watermark rules).
 ```
 
-Save the JSON in `campaigns/` (for the GTA 6 campaigns, update the matching file, e.g. `campaigns/dylan-page-gta6.json`), then run
+Save the JSON in `campaigns/` (if the campaign already has a file, update that file), then run
 `uv run cf campaign add --from-json campaigns/<file>.json`.
 
 ---

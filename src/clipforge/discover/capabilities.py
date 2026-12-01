@@ -1,0 +1,71 @@
+# ruff: noqa: E501  (the catalogue reads best one capability per line)
+"""What the pipeline can do for a campaign rule (pure). The rule-extraction model maps each rule to one of these ids;
+`verdict.judge` then decides in code whether the rule is supported, with the parameters the model read.
+
+Kinds:
+- field: maps to a CampaignIn setting the pipeline enforces (tags, platforms, footage source, length, ...);
+- policy: something the pipeline always does (never deletes posts, never automates engagement, ...);
+- fact: compared with the operator's account facts in config (`account_sets.<name>.facts`);
+- none: no capability today. Always unsupported, with an enhancement idea for the weekly gap report.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from clipforge.schemas import RuleCategory
+
+Kind = Literal["field", "policy", "fact", "none"]
+
+
+@dataclass(frozen=True)
+class Capability:
+    id: str
+    kind: Kind
+    category: RuleCategory
+    meaning: str  # shown to the extraction model
+
+
+C = RuleCategory
+CATALOGUE: tuple[Capability, ...] = (
+    Capability("caption_text", "field", C.CAPTION_TAGS, "Text every caption must contain: hashtags, @handles, a link (params.texts)."),
+    Capability("disclosure_tag", "field", C.DISCLOSURE, "A paid-content disclosure in the caption, e.g. #ad (params.texts)."),
+    Capability("platforms", "field", C.PLATFORMS, "Which platforms clips may be posted on (params.platforms)."),
+    Capability("twitch_vods", "field", C.FOOTAGE_SOURCE, "Clip the named streamer's Twitch streams/VODs; downloading them is allowed (params.channels = Twitch logins)."),
+    Capability("supplied_files", "field", C.FOOTAGE_SOURCE, "Footage is supplied by the campaign as Google Drive, Dropbox or direct file links (params.urls if shown)."),
+    Capability("recency_days", "field", C.RECENCY_WINDOW, "Only footage from the last N days / recent streams (params.days; 7 when it only says 'recent')."),
+    Capability("clip_length", "field", C.CLIP_LENGTH, "Clip length limits (params.min_s, params.max_s)."),
+    Capability("copy_style", "field", C.OTHER, "Tone or style for captions and hooks (params.text)."),
+    Capability("banned_topics", "field", C.BANNED_CONTENT, "Content clips must not show (params.topics, short words like spoilers, cutscenes, nudity)."),
+    Capability("vertical_hd", "policy", C.OTHER, "Vertical 9:16, HD quality, no black bars, no watermark of another app."),
+    Capability("never_delete_posts", "policy", C.POSTING_LIMITS, "Posts must stay up for N days or must not be deleted (params.days)."),
+    Capability("no_engagement_bait", "policy", C.BANNED_CONTENT, "No engagement bait, fake engagement, bots, view buying, follow-for-follow."),
+    Capability("one_campaign_per_post", "policy", C.POSTING_LIMITS, "A post may be submitted to one campaign only / no reposting others' clips."),
+    Capability("max_similar_clips", "policy", C.POSTING_LIMITS, "At most N near-identical clips of the same moment (params.count)."),
+    Capability("max_posts_per_day", "policy", C.POSTING_LIMITS, "At most N posts per day for this campaign (params.count)."),
+    Capability("submit_within_minutes", "policy", C.SUBMISSION_TIMING, "Submit each post within N minutes of posting (params.minutes)."),
+    Capability("english", "policy", C.OTHER, "Captions or content in English."),
+    Capability("audience_tier1_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum share of viewers from tier-1 countries such as US/UK/CA/AU (params.percent)."),
+    Capability("engagement_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum engagement rate of the account (params.percent)."),
+    Capability("followers_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum followers (params.count, params.platforms when given)."),
+    Capability("dedicated_account", "none", C.ACCOUNT_REQUIREMENTS, "A themed or dedicated account only for this streamer/campaign/game."),
+    Capability("required_sound", "none", C.AUDIO_REQUIREMENTS, "A specific song or sound must be used or added."),
+    Capability("on_video_cta", "none", C.REQUIRED_OVERLAY, "A call to action spoken or shown in the video itself (not only the caption)."),
+    Capability("overlay_image", "none", C.REQUIRED_OVERLAY, "An overlay, logo, end card or watermark image must be on the video."),
+    Capability("posting_quota", "none", C.POSTING_LIMITS, "A minimum number of posts per day/week."),
+    Capability("no_ai_editing", "none", C.OTHER, "No AI tools, automated or AI-assisted editing."),
+    Capability("application", "none", C.ACCOUNT_REQUIREMENTS, "You must apply and be accepted before posting."),
+    Capability("other_platform_footage", "none", C.FOOTAGE_SOURCE, "Footage from YouTube, Kick or anywhere other than Twitch or supplied files."),
+    Capability("manual_editing_style", "none", C.OTHER, "A specific edit style the pipeline does not make (memes with stock footage, split screens with other videos, voice-overs)."),
+)  # fmt: skip
+BY_ID = {c.id: c for c in CATALOGUE}
+
+# Banned topics the pipeline can keep out (profile skip rules) or put in front of the human reviewer (review flags).
+TOPIC_SKIP_RULES = {
+    "spoiler": "story_reveal", "spoilers": "story_reveal", "story": "story_reveal", "ending": "story_reveal",
+    "cutscene": "cutscene", "cutscenes": "cutscene", "menu": "no_event", "menus": "no_event", "loading": "no_event",
+}  # fmt: skip
+TOPIC_REVIEW_FLAGS = {
+    "nudity": "sexual", "sexual": "sexual", "nsfw": "sexual", "gore": "graphic", "graphic": "graphic", "violence": "graphic",
+}  # fmt: skip

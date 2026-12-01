@@ -38,9 +38,10 @@ from clipforge.db.migrate import upgrade
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, submission_for
 from clipforge.review import keyboards
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
+from clipforge.review.discovery import send_pending_join_buttons
 from clipforge.review.evening import arm_evening, mark_missed, mark_submitted, skip_from_button
 from clipforge.review.notify import Notifier, notifier_from_settings
-from clipforge.review.previews import send_pending_previews
+from clipforge.review.previews import send_pending_previews, send_pending_vod_proposals
 from clipforge.review.service import (
     ReviewHooks,
     StaleAction,
@@ -135,7 +136,7 @@ async def _reply(update: Update, text: str) -> None:
 
 @owner_only
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _reply(update, "/status  /queue  /skip  /costs  /reconcile  /posturl <post id> <link>")
+    await _reply(update, "/status  /queue  /skip  /costs  /reconcile  /posturl <post id> <link>  /brief <id> <brief>")
 
 
 @owner_only
@@ -172,6 +173,33 @@ async def cmd_skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _reply(update, str(exc))
         return
     await _reply(update, "Tonight is skipped. Nothing will publish; approved clips stay queued for the next evening.")
+
+
+@owner_only
+async def cmd_brief(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/brief <discovered id> <brief text>: check a campaign brief you pasted (after joining it by hand)."""
+    deps = _deps(context)
+    msg = update.effective_message
+    text = (msg.text or "") if msg is not None else ""
+    parts = text.split(maxsplit=2)
+    if len(parts) < 3 or not parts[1].isdigit():
+        await _reply(update, "Send it as: /brief <id> <the full brief>  (the id is in the JOIN? message)")
+        return
+    await _reply(update, "Checking the brief (about a minute)...")
+    try:
+        result = await asyncio.to_thread(_check_brief, deps, int(parts[1]), parts[2])
+    except Exception as exc:  # noqa: BLE001 - tell the operator, never crash the bot
+        log.exception("brief check failed")
+        result = f"Could not check the brief: {type(exc).__name__}"
+    await _reply(update, result)
+
+
+def _check_brief(deps: BotDeps, discovered_id: int, brief: str) -> str:
+    from clipforge.crweb.join import apply_operator_brief
+    from clipforge.rank.claude_client import ClaudeClient
+
+    claude = ClaudeClient.from_settings(deps.settings, deps.factory)
+    return apply_operator_brief(deps.settings, deps.factory, discovered_id, brief, claude=claude)
 
 
 @owner_only
@@ -263,6 +291,23 @@ async def _missed(deps: BotDeps, parts: list[str], message_id: int | None) -> Ou
     return Outcome("Marked missed", reply=f"Submission {sub.id}: marked missed.")
 
 
+async def _vod(deps: BotDeps, parts: list[str], message_id: int | None, *, add: bool) -> Outcome:
+    from clipforge.ingest.twitch_helix import decide
+
+    proposal_id = keyboards.int_part(parts)
+    with session_scope(deps.factory) as session:
+        text = decide(session, deps.settings, proposal_id, add=add, now=deps.clock())
+    return Outcome("Added" if add else "Dismissed", reply=text)
+
+
+async def _vod_add(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    return await _vod(deps, parts, message_id, add=True)
+
+
+async def _vod_dismiss(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    return await _vod(deps, parts, message_id, add=False)
+
+
 ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.APPROVE: _approve,
     keyboards.REJECT: _reject_menu,
@@ -273,6 +318,8 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.SKIP: _skip,
     keyboards.SUBMITTED: _submitted,
     keyboards.MISSED: _missed,
+    keyboards.VOD_ADD: _vod_add,
+    keyboards.VOD_DISMISS: _vod_dismiss,
 }
 
 
@@ -387,6 +434,8 @@ async def background_tick(deps: BotDeps, *, beat: bool) -> None:
     for name, step in (
         ("previews", lambda: send_pending_previews(deps.factory, deps.settings, deps.notifier)),
         ("alerts", lambda: deliver_pending_alerts(deps.factory, deps.notifier)),
+        ("vod proposals", lambda: send_pending_vod_proposals(deps.factory, deps.notifier)),
+        ("join buttons", lambda: send_pending_join_buttons(deps.factory, deps.notifier)),
     ):
         try:
             await step()
@@ -435,6 +484,7 @@ def register_handlers(app: Application) -> None:  # type: ignore[type-arg]
         ("skip", cmd_skip),
         ("reconcile", cmd_reconcile),
         ("posturl", cmd_posturl),
+        ("brief", cmd_brief),
     ):
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_callback))

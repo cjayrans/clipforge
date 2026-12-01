@@ -1,4 +1,4 @@
-# Two long-running services from one image (docs/ARCHITECTURE.md §7). They share ./data (SQLite + media) and
+# Long-running services from one image (docs/ARCHITECTURE.md §7). They share ./data (SQLite + media) and
 # talk only through the database. Never run `docker compose config`: it prints values loaded from .env.
 x-app: &app
   build:
@@ -15,6 +15,8 @@ x-app: &app
     - ./inbox:/app/inbox
     # Campaign files and their git-ignored assets (overlay images), read-only: render reads overlays from here.
     - ./campaigns:/app/campaigns:ro
+    # finder-v3: the weekly rule-gap report is written to docs/reports/rule-gaps-YYYY-MM-DD.md
+    - ./docs/reports:/app/docs/reports
   restart: unless-stopped
   cpus: 6
 
@@ -30,3 +32,23 @@ services:
     command: ["cf", "bot"]
     environment:
       CLIPFORGE_SERVICE: bot
+
+  # finder-v3: read-only chat recording for the streamers of active campaigns (needs chat.enabled in config).
+  chat:
+    <<: *app
+    command: ["cf", "chat"]
+    environment:
+      CLIPFORGE_SERVICE: chat
+
+  # finder-v3: one-time login to Content Rewards in the browser profile (under the data volume, browser/cr-profile).
+  # Not started by `make up`: run `make cr-login`, open http://localhost:6080/vnc.html, log in by hand, close the
+  # browser window. Published on 127.0.0.1 only and gone afterwards; nothing types or stores the password.
+  cr-login:
+    <<: *app
+    profiles: ["login"]
+    restart: "no"
+    command: ["sh", "scripts/cr-login.sh"]
+    ports:
+      - "127.0.0.1:6080:6080"
+    environment:
+      CLIPFORGE_SERVICE: cr-login

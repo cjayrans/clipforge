@@ -36,6 +36,16 @@ PIPELINE_EMPTY = "pipeline_empty"
 RANK_EMPTY = "rank_empty"
 RENDER_FAILED = "render_failed"
 RERENDER_FAILED = "rerender_failed"
+SOURCE_SPEND_CAP = "source_spend_cap"  # moments-v2: one source reached per_source_cap_usd
+# finder-v3
+CHAT_STOPPED = "chat_stopped"  # the chat recorder stopped (login refused) or its heartbeat is stale
+VOD_QUEUED = "vod_queued"  # an ended stream's VOD was registered for tonight's run
+DISCOVERY = "discovery"  # nightly discovery summary / join buttons
+CR_AUTOMATION_HALTED = "cr_automation_halted"  # CAPTCHA, login prompt or unexpected page: no retry
+CR_SUBMIT_FAILED = "cr_submit_failed"  # submit by hand
+CAMPAIGN_PAUSED = "campaign_paused"  # a rule we cannot support was found after joining
+NO_NEW_FOOTAGE = "no_new_footage"
+GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
 
 _URL_QUERY_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s?#]+)\?[^\s#]*", re.IGNORECASE)
 

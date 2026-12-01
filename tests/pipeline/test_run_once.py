@@ -41,9 +41,14 @@ def states(db: sessionmaker[Session], model: type[CandidateRow] | type[ClipRow])
 
 
 def test_nothing_to_do_alerts_once_and_spends_nothing(pipe_settings: Settings, db: sessionmaker[Session]) -> None:
+    """finder-v3: a night with no new footage sends one line, "No new footage tonight", and spends nothing."""
     report = run_once(pipe_settings, deps=PipelineDeps(local_transcriber=None))
     assert report.ready == 0
-    assert alert_kinds(db) == ["pipeline_empty"]
+    assert report.no_new_footage
+    assert alert_kinds(db) == ["no_new_footage"]
+    with session_scope(db) as s:
+        alert = s.scalars(select(EventRow).where(EventRow.entity == "alert")).one()
+        assert alert.detail == "No new footage tonight"
     with session_scope(db) as s:
         assert s.scalar(select(func.count()).select_from(CostRow)) == 0
         done = s.scalars(select(EventRow).where(EventRow.entity == "pipeline")).one()

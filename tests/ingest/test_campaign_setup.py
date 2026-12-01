@@ -103,3 +103,45 @@ def test_moment_profile_is_checked_and_stored(session: Session, settings: Settin
     row = registry.add_campaign_from_json(session, settings, _json(tmp_path, moment_profile="gta6-streamer"))
     assert row.moment_profile == "gta6-streamer"
     assert campaign_from_row(row).moment_profile == "gta6-streamer"
+
+
+# --- default moment profile (config default_moment_profiles) -------------------------------------------------------
+
+
+def _profile_of(session: Session, settings: Settings, path: Path) -> str | None:
+    return campaign_from_row(registry.add_campaign_from_json(session, settings, path)).moment_profile
+
+
+def test_new_streamer_game_campaign_gets_the_default_profile(session: Session, settings: Settings, root: Path) -> None:
+    path = _json(root, content_kind="game", footage_mode="streamer_stream", allow_stream_download=True)
+    assert settings.app.default_moment_profiles == {"streamer_stream": "gta6-streamer"}
+    assert _profile_of(session, settings, path) == "gta6-streamer"
+
+
+def test_explicit_moment_profile_wins(
+    session: Session, settings: Settings, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(settings.app.default_moment_profiles, "streamer_stream", "no-such-profile")
+    path = _json(root, content_kind="game", footage_mode="streamer_stream", moment_profile="gta6-streamer")
+    assert _profile_of(session, settings, path) == "gta6-streamer"
+
+
+@pytest.mark.parametrize(
+    ("content_kind", "footage_mode"),
+    [("talk", "streamer_stream"), ("game", "supplied"), ("talk", "supplied")],
+)
+def test_no_default_outside_streamer_game_campaigns(
+    session: Session, settings: Settings, root: Path, content_kind: str, footage_mode: str
+) -> None:
+    path = _json(root, content_kind=content_kind, footage_mode=footage_mode)
+    assert _profile_of(session, settings, path) is None
+
+
+def test_unknown_default_profile_is_refused_before_saving(
+    session: Session, settings: Settings, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(settings.app.default_moment_profiles, "streamer_stream", "no-such-profile")
+    path = _json(root, content_kind="game", footage_mode="streamer_stream")
+    with pytest.raises(RegistryError, match="moment_profile"):
+        registry.add_campaign_from_json(session, settings, path)
+    assert session.scalars(select(CampaignRow)).first() is None

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
@@ -34,6 +34,9 @@ class CampaignStatus(StrEnum):
     ACTIVE = "active"
     DRAINED = "drained"
     ENDED = "ended"
+    # finder-v3: a campaign whose brief has a rule we cannot support (or cannot read clearly). Nothing is downloaded,
+    # ranked, rendered or published for it, exactly like drained; the operator (or a later release) re-activates it.
+    PAUSED = "paused"
 
 
 class SourceStatus(StrEnum):
@@ -224,6 +227,69 @@ class FacecamBoxPct(BaseModel):
         return self
 
 
+# --------------------------------------------------------------------------------------------------
+# finder-v3: campaign rules (discovery, rule check, rule-gap log)
+# --------------------------------------------------------------------------------------------------
+
+
+class RuleCategory(StrEnum):
+    CAPTION_TAGS = "caption_tags"
+    REQUIRED_OVERLAY = "required_overlay"
+    DISCLOSURE = "disclosure"
+    PLATFORMS = "platforms"
+    FOOTAGE_SOURCE = "footage_source"
+    RECENCY_WINDOW = "recency_window"
+    CLIP_LENGTH = "clip_length"
+    ACCOUNT_REQUIREMENTS = "account_requirements"
+    BANNED_CONTENT = "banned_content"
+    POSTING_LIMITS = "posting_limits"
+    AUDIO_REQUIREMENTS = "audio_requirements"
+    SUBMISSION_TIMING = "submission_timing"
+    OTHER = "other"
+
+
+class RuleVerdict(StrEnum):
+    SUPPORTED = "supported"
+    UNSUPPORTED = "unsupported"
+    UNCLEAR = "unclear"
+
+
+class CampaignRule(BaseModel):
+    """One rule read from a campaign page, with the verdict the code (not the model) gave it.
+
+    `text` is a verbatim quote of the page; `capability` names the pipeline capability that enforces it (see
+    discover/capabilities.py), `params` its values (tags, seconds, channels...). `why` says why it is not supported.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=1000)
+    category: RuleCategory
+    capability: str | None = Field(default=None, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    verdict: RuleVerdict
+    why: str = Field(default="", max_length=400)
+    enhancement: str = Field(default="", max_length=300)
+    # finder-v3: unclear before joining ONLY because its details show after joining (no channel login on the public
+    # page, "see the requirement doc", hidden requirements). It does not block the join; the post-join check of the
+    # full brief decides (anything still unsupported or unclear pauses the campaign). Never set on unsupported rules.
+    deferred: bool = False
+
+
+HostedOn = Literal["contentrewards", "whop", "other"]
+
+
+def hosted_on(url: str) -> HostedOn:
+    """Where a campaign page lives. Browser automation is only ever allowed on contentrewards.com (Whop's terms ban
+    automated access, COMPLIANCE.md invariant 14)."""
+    host = (re.sub(r"^[a-z]+://", "", url.strip().lower()).split("/", 1)[0]).split(":", 1)[0]
+    if host == "contentrewards.com" or host.endswith(".contentrewards.com"):
+        return "contentrewards"
+    if host == "whop.com" or host.endswith(".whop.com"):
+        return "whop"
+    return "other"
+
+
 class CampaignIn(BaseModel):
     """What the operator registers from a campaign brief (Claude chat produces this JSON)."""
 
@@ -277,6 +343,10 @@ class CampaignIn(BaseModel):
     max_source_minutes: int | None = Field(
         default=None, ge=1, description="Download only the first N minutes of a stream source (Twitch)."
     )
+    # Added for moments-v2: propose new recent VODs of `stream_channels` in Telegram (the operator taps Add to register
+    # one; nothing is registered automatically). `recent_vod_days` comes from the brief's "recent VODs" rule.
+    auto_propose_vods: bool = False
+    recent_vod_days: int | None = Field(default=None, ge=1, le=60)
     # Added for moment selection (docs/research/clipping-gta6-moment-types.md): the name of a file in
     # config/moment_profiles/ (archetypes, weights, gates, window rules). None keeps the transcript-window ranker.
     moment_profile: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -286,11 +356,45 @@ class CampaignIn(BaseModel):
     facecam_box: FacecamBoxPct | None = Field(
         default=None, description="Manual facecam box (percent of the source frame); skips facecam detection."
     )
+    # Added for finder-v3 (all optional, so older entries stay valid). `auto_register_vods`: when the chat recorder
+    # sees a stream of `stream_channels` end, its archive VOD is registered as a source by itself (still through
+    # compliance.assert_registered_source, invariant 1). Set only from a rule that allows recent stream VODs.
+    auto_register_vods: bool = False
+    min_clip_s: float | None = Field(default=None, ge=10, le=90, description="Shortest clip the brief allows.")
+    max_clip_s: float | None = Field(default=None, ge=10, le=90, description="Longest clip the brief allows.")
+    rules: list[CampaignRule] = Field(
+        default_factory=list, description="Every rule read from the brief, with its verdict (discovery fills this)."
+    )
+    source_page_url: HttpUrl | None = Field(default=None, description="The page the rules were read from.")
+
+    @property
+    def hosted_on(self) -> HostedOn:
+        return hosted_on(str(self.url))
+
+    @model_validator(mode="after")
+    def _clip_length_order(self) -> CampaignIn:
+        if self.min_clip_s is not None and self.max_clip_s is not None and self.min_clip_s > self.max_clip_s:
+            raise ValueError("min_clip_s is longer than max_clip_s")
+        return self
+
+    @model_validator(mode="after")
+    def _auto_vods_need_channels(self) -> CampaignIn:
+        if self.auto_register_vods and not (self.allow_stream_download and self.stream_channels):
+            raise ValueError("auto_register_vods needs allow_stream_download and stream_channels")
+        return self
 
     @model_validator(mode="after")
     def _layout_fits_content(self) -> CampaignIn:
         if self.content_kind == "talk" and self.layout == "stacked":
             raise ValueError("layout 'stacked' needs game footage with a facecam (content_kind 'game')")
+        return self
+
+    @model_validator(mode="after")
+    def _vod_proposals_need_channels(self) -> CampaignIn:
+        if self.auto_propose_vods and not (
+            self.allow_stream_download and self.stream_channels and self.recent_vod_days
+        ):
+            raise ValueError("auto_propose_vods needs allow_stream_download, stream_channels and recent_vod_days")
         return self
 
     @model_validator(mode="before")
@@ -334,7 +438,7 @@ class CampaignIn(BaseModel):
 def slugify(text: str) -> str:
     """Phase 0 addition: lowercase ASCII words joined by '-'.
 
-    'AsianJeff Clipping (Reach)' -> 'asianjeff-clipping-reach'.
+    'Some Streamer Clipping (Agency)' -> 'some-streamer-clipping-agency'.
     """
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return slug or "campaign"
@@ -362,6 +466,7 @@ class Source(BaseModel):
     folder_url: str | None = Field(default=None, description="Folder link this file was listed from (PRD F17).")
     downloaded_at: datetime | None = None
     purged_at: datetime | None = None
+    recorded_at: datetime | None = Field(default=None, description="finder-v3: when the footage was recorded.")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -454,25 +559,46 @@ class GateResult(BaseModel):
     detail: str = ""
 
 
+# finder-v3 adds the crowd-first finders: Twitch viewer clips, our chat recording, both (crowd), the Gemini skim.
+FoundBy = Literal["content", "signals", "both", "crowd_clips", "chat", "crowd", "skim"]
+
+
 class MomentScore(BaseModel):
     """Added for moment selection: how the moment ranker judged a candidate (stored per candidate for calibration).
 
-    The four scores are 0-10; `weighted` is the profile-weighted sum on a 0-100 scale after skip-rule penalties.
-    `review_flags` are content flags (e.g. sexual, graphic) shown on the Telegram preview: never an auto-reject.
+    `scores` maps each rubric criterion of the profile (e.g. hook, arc, arousal, sendability, clarity, density) to
+    0-10; `weighted` is the profile-weighted sum on a 0-100 scale after skip-rule penalties. `review_flags` are content
+    flags (e.g. sexual, graphic) shown on the Telegram preview: never an auto-reject.
+    moments-v2: `found_by` says which finder proposed the candidate (the content pass over the transcript, the cheap
+    audio/transcript signals, or both); `vision` holds the keyframe check result when one ran.
     """
 
     profile: str
     weights_version: str
     archetype: str
-    reaction: int = Field(ge=0, le=10)
-    event: int = Field(ge=0, le=10)
-    setup: int = Field(ge=0, le=10)
-    absurdity: int = Field(ge=0, le=10)
+    scores: dict[str, int] = Field(default_factory=dict)
     weighted: float = Field(ge=0, le=100)
     reason: str = Field(default="", max_length=300)
     skip_flags: list[str] = Field(default_factory=list)
     review_flags: list[str] = Field(default_factory=list)
     gates: list[GateResult] = Field(default_factory=list)
+    found_by: FoundBy | None = None
+    content_confidence: float | None = Field(default=None, ge=0, le=1)
+    vision: dict[str, Any] | None = None
+    # finder-v3: crowd score (viewer clips + chat spikes, 0-100), watched score (Gemini rubric, 0-100), the crowd
+    # evidence in words, and Gemini's verdict. `weighted` is then the profile blend of the two.
+    crowd_score: float | None = Field(default=None, ge=0, le=100)
+    watched_score: float | None = Field(default=None, ge=0, le=100)
+    crowd_evidence: str = Field(default="", max_length=600)
+    gemini: dict[str, Any] | None = None
+
+    @field_validator("scores")
+    @classmethod
+    def _score_range(cls, v: dict[str, int]) -> dict[str, int]:
+        for key, value in v.items():
+            if not 0 <= value <= 10:
+                raise ValueError(f"score {key} must be 0-10, got {value}")
+        return v
 
 
 class Candidate(BaseModel):
@@ -667,6 +793,7 @@ class SubmissionNotice(BaseModel):
     post_url: str
     platform: Platform
     deadline_at: datetime
+    publish_mode: PublishMode | None = None  # finder-v3: the mode the post was made in (auto-submit: live only)
 
 
 class ReconcileRow(BaseModel):

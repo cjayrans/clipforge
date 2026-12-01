@@ -45,6 +45,19 @@ you may download, or the rules explicitly permit it, otherwise skip the campaign
 
 `cf campaign check <id>` applies the thresholds in `config/clipforge.yaml` (`campaign_filter`).
 
+## Discovered campaigns (finder-v3, automatic)
+
+Nightly discovery reads the public directory and, for campaigns that pass the screen, every visible rule. The
+verdict of each rule is decided in code (`discover/verdict.py`): supported when it maps to a capability and its
+quote is on the page; account rules (tier-1 audience, engagement, followers) are compared with
+`account_sets.<set>.facts` in config (unknown = unclear). Only a campaign whose every rule is supported is
+joined: by the paced browser on contentrewards.com, or with a Telegram Join button (Whop-hosted, or automation
+off) and `/brief <id> <brief>` after joining by hand. The full brief is re-checked after joining; the generated
+JSON lands in `data/campaigns/<slug>.json` (the `campaigns/` folder stays for hand-written ones) and the
+campaign is ACTIVE or PAUSED. Every blocked rule goes to `cf report gaps`. The JSON fields are the same as below,
+plus `rules` (every rule with its verdict), `auto_register_vods`, `min_clip_s` / `max_clip_s` and
+`source_page_url`.
+
 ## Adding a campaign (no code changes)
 
 Everything campaign-specific is data. A new campaign is one JSON file plus its assets:
@@ -56,7 +69,9 @@ Everything campaign-specific is data. A new campaign is one JSON file plus its a
    - `copy_style_notes`: the tone the brief asks for (e.g. humor/meme); fed to the hook/caption prompt.
    - `moment_profile`: name of a file in `config/moment_profiles/` (e.g. `gta6-streamer`) for streamer/game footage.
      The moment ranker then picks reaction moments by archetype instead of transcript windows. `cf campaign add`
-     refuses an unknown or invalid profile. Leave it out for talk content.
+     refuses an unknown or invalid profile. Leave it out for talk content. A game campaign that leaves it out gets
+     the config default for its `footage_mode` (`default_moment_profiles`; `streamer_stream` -> `gta6-streamer`),
+     filled in and printed at `cf campaign add`.
    - `overlay`: `{"path": "campaigns/assets/<slug>/<file>.png", "position": {"x_pct": 50, "y_pct": 31.5},
      "scale": 0.6, "full_duration": true}`. The PNG needs an alpha channel. `cf campaign add` prints where its
      visible part lands and refuses a placement that would cover the captions, the hook, the platform UI (top
@@ -73,7 +88,9 @@ Everything campaign-specific is data. A new campaign is one JSON file plus its a
      footage: keep them on this machine, use them only to check the box, and delete them afterwards.
    - `allow_stream_download` (only when the rules say so), `stream_channels` (Twitch logins the footage may come
      from; a VOD is matched on its channel login, a clip on the channel's display name lowercased, so a clip from a
-     channel whose display name differs from its login is refused: the safe direction), `max_source_minutes` (download only the first N minutes), `source_urls`.
+     channel whose display name differs from its login is refused: the safe direction), `max_source_minutes` (download only the first N minutes; leave it out to scan the whole VOD),
+     `auto_propose_vods` + `recent_vod_days` (from a "recent VODs only" rule: the nightly job proposes new VODs of
+     `stream_channels` in Telegram; the operator taps Add to register one), `source_urls`.
    - Unknown numbers: `null` for `min_payout_usd`/`min_views_per_post` (stored as 0) and the optional ones; say what was
      not read in `rules_notes`.
 2. Put its assets in `campaigns/assets/<slug>/` (git-ignored: licensed to the operator for that campaign only; the

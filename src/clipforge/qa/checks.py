@@ -21,6 +21,7 @@ Checks (one `QACheck` each, all run so the report lists every problem):
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 
 from clipforge import compliance
@@ -236,6 +237,7 @@ def run_qa(
     file_check: QACheck | None = None,
     youtube_title: str | None = None,
     face_ratio: float | None = None,
+    source_recorded_at: datetime | None = None,
 ) -> QAReport:
     """Pure QA over already-gathered facts. `platforms` are the platforms this clip is meant for. `face_ratio`: share
     of the rendered facecam panel's sampled frames with a face (stacked clips only; None = not measured)."""
@@ -259,7 +261,33 @@ def run_qa(
         checks.append(caption_check(platform, captions.get(platform), campaign.required_tags))
         if platform is Platform.YOUTUBE:
             checks.append(youtube_title_check(youtube_title))
+    checks.append(
+        campaign_rules_check(
+            campaign, manifest, p.duration_s, captions, platforms, source_recorded_at=source_recorded_at
+        )
+    )
     return QAReport(clip_path=manifest.clip_path, checks=checks)
+
+
+def campaign_rules_check(
+    campaign: Campaign,
+    manifest: RenderManifest,
+    duration_s: float,
+    captions: Mapping[Platform, str],
+    platforms: Sequence[Platform],
+    *,
+    source_recorded_at: datetime | None = None,
+) -> QACheck:
+    """finder-v3, invariant 13: the clip against the rules of its campaign that the other QA checks do not already
+    cover (length limits from the brief, the overlay, unsupported rules), before it is sent for approval. Status,
+    platforms and captions are the campaign_active, platform and caption checks. Publishing runs the whole rule check
+    again (publish.dispatcher)."""
+    del captions, platforms  # covered by caption_check / platform_check
+    problems = compliance.campaign_rule_problems(
+        campaign, status=CampaignStatus.ACTIVE, duration_s=duration_s, captions={}, manifest=manifest,
+        source_recorded_at=source_recorded_at,
+    )  # fmt: skip
+    return _check("campaign_rules", problems)
 
 
 def file_integrity_check(manifest: RenderManifest) -> QACheck:
@@ -281,6 +309,7 @@ def qa_clip(
     probe_fn: Callable[[Path], ProbeResult] = probe,
     youtube_title: str | None = None,
     face_check_fn: FaceCheckFn = default_face_check,
+    source_recorded_at: datetime | None = None,
 ) -> QAReport:
     """QA a rendered file on disk: integrity, ffprobe, then `run_qa`. A probe failure is a failed report."""
     file_check = file_integrity_check(manifest)
@@ -304,4 +333,5 @@ def qa_clip(
         file_check=file_check,
         youtube_title=youtube_title,
         face_ratio=face_ratio,
+        source_recorded_at=source_recorded_at,
     )

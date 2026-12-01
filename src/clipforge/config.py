@@ -15,11 +15,20 @@ from __future__ import annotations
 from datetime import date, time
 from functools import cached_property
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from clipforge import compliance
@@ -29,6 +38,8 @@ DEFAULT_CONFIG_PATH = Path("config/clipforge.yaml")
 EXAMPLE_CONFIG_PATH = Path("config/clipforge.example.yaml")
 
 DayType = Literal["weekdays", "saturday", "sunday"]
+FootageMode = Literal["supplied", "streamer_stream", "own_gameplay", "official_broadcast"]
+ProfileName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]  # as CampaignIn.moment_profile
 
 
 class ConfigError(ValueError):
@@ -52,6 +63,12 @@ class Secrets(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_owner_chat_id: int | None = None
     youtube_api_key: SecretStr | None = None
+    # moments-v2: Twitch Helix app credentials, only to look up recent VODs to propose (never to download)
+    twitch_client_id: SecretStr | None = None
+    twitch_client_secret: SecretStr | None = None
+    # finder-v3: Gemini watches candidate windows (rank/crowd). Use a key on a paid (billing) project: free-tier
+    # prompts are used to improve Google's products, which licensed campaign footage must never be.
+    gemini_api_key: SecretStr | None = None
 
     def secret_values(self) -> list[str]:
         """Non-empty secret strings, for the log redaction filter. Never print the result."""
@@ -109,10 +126,132 @@ class SlotTimes(_Strict):
     sunday: list[time]
 
 
+class AccountFacts(_Strict):
+    """finder-v3: the operator's own numbers for an account set, entered by hand from the platforms' analytics.
+    Campaign audience rules (tier-1 share, engagement, followers) are compared against these; an unknown fact makes
+    such a rule `unclear` (the campaign is skipped and the gap logged), never assumed."""
+
+    tier1_audience_pct: float | None = Field(default=None, ge=0, le=100)
+    engagement_rate_pct: float | None = Field(default=None, ge=0, le=100)
+    followers: dict[Platform, int] = Field(default_factory=dict)
+    as_of: date | None = None
+
+
 class AccountSet(_Strict):
     upload_post_user: str = Field(min_length=1)
     platforms: list[Platform] = Field(min_length=1)
     style_preset: str
+    facts: AccountFacts = Field(default_factory=AccountFacts)
+
+
+class DiscoveryConfig(_Strict):
+    """finder-v3: nightly read of the public Content Rewards discover directory (no login, plain HTTP)."""
+
+    enabled: bool = False
+    directory_urls: list[str] = Field(default_factory=list, description="Public discover pages of the niche.")
+    niche_keywords: list[str] = Field(default_factory=list, description="Lower-case words a niche campaign mentions.")
+    exclude_title_keywords: list[str] = Field(
+        default_factory=list, description="Campaign types we never clip, by title (sound, music, logo campaigns)."
+    )
+    min_rate_per_1k: float = Field(default=0.75, ge=0)
+    min_budget_left_pct: float = Field(default=40.0, ge=0, le=100)
+    max_campaigns_checked: int = Field(default=10, gt=0, le=50, description="Rule extractions per night (spend).")
+    page_delay_s: tuple[float, float] = (3.0, 10.0)
+    run_at: time = time(22, 30)
+    jitter_minutes: int = Field(default=40, ge=0, le=120)
+    account_set: str | None = Field(default=None, description="Account set discovered campaigns post from.")
+    moment_profile: str | None = Field(default=None, description="Profile for discovered stream-clipping campaigns.")
+    rules_model: str = "claude-sonnet-5-5"
+
+    @model_validator(mode="after")
+    def _delay_order(self) -> Self:
+        if not 0 <= self.page_delay_s[0] <= self.page_delay_s[1]:
+            raise ValueError("discovery.page_delay_s must be [low, high] with 0 <= low <= high")
+        return self
+
+
+class CRWebConfig(_Strict):
+    """finder-v3: browser automation on contentrewards.com only (COMPLIANCE invariants 14-15). Off until the
+    selectors have been checked on a logged-in page with the operator (`cf cr inspect`)."""
+
+    enabled: bool = False
+    profile_dir: str = "browser/cr-profile"  # under the data dir
+    selectors_path: str = "config/crweb_selectors.yaml"
+    headless: bool = True
+    delay_s: tuple[float, float] = (4.0, 15.0)
+    nav_timeout_s: float = Field(default=30.0, gt=0, le=120)
+    max_joins_per_night: int = Field(default=1, ge=0, le=1)
+    max_joins_per_week: int = Field(default=3, ge=0, le=3)
+    min_submit_spacing_s: float = Field(default=90.0, ge=30)
+    submit_margin_minutes: int = Field(default=4, ge=1, le=20, description="Stop trying this long before deadline.")
+
+    @model_validator(mode="after")
+    def _delay_order(self) -> Self:
+        if not 1 <= self.delay_s[0] <= self.delay_s[1]:
+            raise ValueError("crweb.delay_s must be [low, high] with 1 <= low <= high")
+        return self
+
+
+class ChatConfig(_Strict):
+    """finder-v3: read-only Twitch chat recording (anonymous IRC over TLS) for the streamers of active campaigns."""
+
+    enabled: bool = False
+    host: str = "irc.chat.twitch.tv"
+    port: int = 6697
+    poll_s: float = Field(default=60.0, ge=15)
+    max_channels: int = Field(default=100, gt=0, le=100)
+    joins_per_10s: int = Field(default=20, gt=0, le=20)
+    vod_wait_hours: float = Field(default=6.0, gt=0, le=48, description="Give up finding the VOD after this.")
+    bot_logins: list[str] = Field(default_factory=list, description="Chat bots excluded from crowd signals.")
+    keep_days: int = Field(
+        default=30, ge=1, le=90, description="Chat logs (other people's messages) are deleted after."
+    )
+
+
+class GeminiConfig(_Strict):
+    """finder-v3: Gemini watches candidate windows (judge) and skims the whole VOD at low resolution (skim).
+    Names verified against google-genai 3.6.1 and aistudio.google.com/docs on 2026-11-28 (Interactions API)."""
+
+    judge_model: str = "gemini-3.8-flash"
+    skim_model: str = "gemini-3.5-flash-lite"
+    per_vod_cap_usd: float = Field(default=2.0, gt=0, le=2.0)  # COMPLIANCE #17: config may lower, never raise
+    per_night_cap_usd: float = Field(default=4.0, gt=0, le=4.0)
+    thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
+    judge_fps: float = Field(default=1.0, gt=0, le=24)
+    skim_fps: float = Field(default=0.5, gt=0, le=24)
+    judge_resolution: Literal["low", "medium", "high"] = "medium"
+    skim_resolution: Literal["low", "medium", "high"] = "low"
+    judge_height: int = Field(default=480, ge=144, le=1080)
+    skim_height: int = Field(default=240, ge=144, le=720)
+    skim_chunk_s: float = Field(default=1200.0, ge=120, le=3600)
+    skim_overlap_s: float = Field(default=60.0, ge=0, le=300)
+    inline_max_mb: float = Field(default=18.0, gt=0, le=19.5)
+    max_output_tokens: int = Field(default=4096, ge=512, le=32768)
+    skim_enabled: bool = True
+    # Overload handling (2026-11-30, after the source-2 dry run hung for 30 h on a server Retry-After inside the SDK's
+    # own retries). The SDK never retries; only GeminiClient does, within these limits. One stuck call never holds a
+    # night: every call, every candidate and the watch stage have a hard limit.
+    call_limit_s: float = Field(default=120.0, gt=0, le=600, description="Per call, all attempts and waits included.")
+    max_attempts: int = Field(default=3, ge=1, le=3)
+    backoff_max_s: float = Field(default=10.0, gt=0, le=60)
+    max_retry_after_s: float = Field(default=60.0, ge=0, le=60, description="Longer server Retry-After: give up.")
+    candidate_limit_s: float = Field(default=360.0, gt=0, le=1800, description="Per candidate: cut, upload, judge.")
+    watch_parallel: int = Field(default=4, ge=1, le=8)
+    watch_stage_limit_s: float = Field(default=3600.0, gt=0, description="Unwatched candidates: watch_timeout.")
+    # Judges a candidate after `fallback_after_overloads` overloaded (503) replies, or a timed-out call, on the judge.
+    # Never a Flash-Lite model: Flash-Lite only skims. Verified 2026-11-30 (models page + models.list on the key):
+    # gemini-3.6-flash is the stable previous-generation Flash, video input, same price as 3.8 Flash.
+    fallback_model: str | None = "gemini-3.6-flash"
+    fallback_after_overloads: int = Field(default=2, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def _lite_never_judges(self) -> Self:
+        for name, model in (("judge_model", self.judge_model), ("fallback_model", self.fallback_model)):
+            if model and "lite" in model.lower():
+                raise ValueError(f"gemini.{name} {model!r}: Flash-Lite models only skim, they never judge")
+        if self.fallback_model == self.judge_model:
+            raise ValueError("gemini.fallback_model must differ from gemini.judge_model")
+        return self
 
 
 class Style(BaseModel):
@@ -223,10 +362,24 @@ class AppConfig(_Strict):
     models: ModelsConfig
     prices: dict[str, Price]
     monthly_api_cap_usd: float = Field(ge=0)
+    # moments-v2: spend guard per source (download -> rank of one VOD), and free disk needed before a download.
+    per_source_cap_usd: float = Field(default=1.50, gt=0)
+    min_free_gb: float = Field(default=15.0, ge=0)
+    # Moment profile (config/moment_profiles/<name>.yaml) for a game campaign whose JSON leaves moment_profile unset,
+    # keyed by footage_mode. Applied at `cf campaign add` (ingest.registry.apply_campaign_defaults). The default
+    # names the niche's profile, never a streamer: per-streamer settings live only in the campaign JSON.
+    default_moment_profiles: dict[FootageMode, ProfileName] = Field(
+        default_factory=lambda: {"streamer_stream": "gta6-streamer"}
+    )
     campaign_filter: CampaignFilter
     youtube: YoutubeConfig
     retention: RetentionConfig
     transcribe: TranscribeConfig = Field(default_factory=TranscribeConfig)
+    # finder-v3 (all optional with safe defaults: discovery, browser automation and chat recording start off)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    crweb: CRWebConfig = Field(default_factory=CRWebConfig)
+    chat: ChatConfig = Field(default_factory=ChatConfig)
+    gemini: GeminiConfig = Field(default_factory=GeminiConfig)
 
     @field_validator("timezone")
     @classmethod
@@ -259,7 +412,23 @@ class AppConfig(_Strict):
         for model in (self.models.rank, self.models.copy_, self.models.transcribe):
             if model not in self.prices:
                 raise ValueError(f"no price configured for model {model!r}")
+        if self.discovery.enabled:
+            if self.discovery.rules_model not in self.prices:
+                raise ValueError(f"no price configured for discovery.rules_model {self.discovery.rules_model!r}")
+            if self.discovery.account_set and self.discovery.account_set not in self.account_sets:
+                raise ValueError(f"discovery.account_set {self.discovery.account_set!r} is not an account set")
+        if self.gemini.per_vod_cap_usd > self.gemini.per_night_cap_usd:
+            raise ValueError("gemini.per_vod_cap_usd must not exceed gemini.per_night_cap_usd")
         return self
+
+    def model_priced(self, model: str) -> bool:
+        p = self.prices.get(model)
+        return p is not None and p.input_per_mtok is not None and p.output_per_mtok is not None
+
+    def gemini_priced(self) -> bool:
+        """Both Gemini models have a price (the crowd finder refuses to spend without one). The fallback judge is
+        only used when it has a price too (GeminiClient.fallback_model)."""
+        return all(self.model_priced(m) for m in (self.gemini.judge_model, self.gemini.skim_model))
 
     @cached_property
     def tz(self) -> ZoneInfo:
