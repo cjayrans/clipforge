@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
+import os
 import random
 import time
 from collections.abc import Callable, Iterator
@@ -117,7 +119,43 @@ def check_page(page: Page, sel: Selectors) -> None:
             raise StopAutomation("login_prompt", f"login prompt on the page ({marker})")
 
 
+def logged_in(page: Page, sel: Selectors) -> bool:
+    """The page is a contentrewards.com page of a signed-in session: not the login page and no sign-in link."""
+    url = page.url or ""
+    if not url.startswith("http") or hosted_on(url) != "contentrewards":
+        return False
+    path = urlsplit(url).path
+    if "/login" in path or "/signin" in path:
+        return False
+    return not any(page.locator(m).count() > 0 for m in sel.login_markers)
+
+
 ContextFactory = Callable[[Path, bool], Any]  # (profile dir, headless) -> context with .pages / .new_page() / .close()
+
+
+def state_path(profile: Path) -> Path:
+    """Cookies saved after the operator's login, next to the profile. Chromium drops session cookies (no expiry)
+    when the browser closes, so the profile alone does not keep a Content Rewards login; this file does."""
+    return profile.parent / "cr-state.json"
+
+
+def save_state(ctx: Any, profile: Path) -> Path:
+    path = state_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ctx.storage_state(path=str(path))
+    os.chmod(path, 0o600)
+    return path
+
+
+def restore_state(ctx: Any, profile: Path) -> int:
+    """Add the saved cookies (session cookies included) to a freshly opened context; returns how many."""
+    path = state_path(profile)
+    if not path.is_file():
+        return 0
+    cookies = json.loads(path.read_text(encoding="utf-8")).get("cookies", [])
+    if cookies:
+        ctx.add_cookies(cookies)
+    return len(cookies)
 
 
 def playwright_context(profile: Path, headless: bool) -> Any:  # pragma: no cover - real browser
@@ -126,6 +164,7 @@ def playwright_context(profile: Path, headless: bool) -> Any:  # pragma: no cove
     pw = sync_playwright().start()
     ctx = pw.chromium.launch_persistent_context(str(profile), headless=headless, locale="en-US")
     setattr(ctx, "_clipforge_pw", pw)  # noqa: B010 - stopped in Browser.open's finally
+    restore_state(ctx, profile)
     return ctx
 
 

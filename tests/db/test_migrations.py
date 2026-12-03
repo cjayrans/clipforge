@@ -311,3 +311,25 @@ def test_0006_rebuilds_campaigns_for_paused_and_keeps_every_row(tmp_path: Path) 
     with pytest.raises(sqlite3.IntegrityError):  # enforcement is back on for normal connections
         con.execute(f"INSERT INTO sources (campaign_id, url, status, created_at) VALUES (99, 'x', 'ranked', {ts})")
     con.close()
+
+
+def test_services_starting_together_migrate_one_at_a_time(tmp_path: Path) -> None:
+    """2026-12-01: worker, bot and chat migrated at once and one crashed on "duplicate column name"."""
+    import threading
+
+    url = f"sqlite:///{tmp_path / 'm.db'}"
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            upgrade(url)
+        except BaseException as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert errors == []
+    assert (tmp_path / "m.db.migrate.lock").exists()

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 from sqlalchemy.orm import Session, sessionmaker
@@ -23,26 +26,54 @@ LOGIN_URL = "https://contentrewards.com/login?role=creator"
 LOGIN_WAIT_S = 20 * 60
 
 
-def login(settings: Settings) -> None:
-    """Open the persistent profile in a visible browser on the Content Rewards login page and wait until the operator
-    closes the window (or 20 minutes). The operator types their own credentials; this never fills anything. Inside
-    Docker it needs a display: `make cr-login` starts one, reachable at http://localhost:6080 only."""
+def login(
+    settings: Settings,
+    context_factory: crb.ContextFactory = crb.playwright_context,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Open the persistent profile in a visible browser on the Content Rewards login page. The operator signs in by
+    hand (emailed 6-digit code; Google refuses sign-in from automated browsers); this never fills anything. As soon
+    as a signed-in contentrewards.com page shows, the session's cookies are saved (crb.save_state) and the browser
+    closes by itself. Gives up after 20 minutes. Inside Docker it needs a display: `make cr-login` starts one,
+    reachable at http://localhost:6080 only. Returns True when a signed-in session was saved."""
     profile = settings.data_dir / settings.app.crweb.profile_dir
     profile.mkdir(parents=True, exist_ok=True)
+    sel = crb.Selectors.load(Path(settings.app.crweb.selectors_path))
     with crb.session_lock(settings.data_dir / "browser" / ".lock"):
-        _login(profile)
-    console.print(f"profile saved in {profile} (keep it private: it is a logged-in session)")
+        ok = _login(profile, sel, context_factory, sleep, clock)
+    if ok:
+        console.print("[green]Signed in. Session saved; the browser closed by itself. You can close the tab.[/green]")
+    else:
+        console.print("[red]No signed-in Content Rewards page seen within 20 minutes: nothing saved. "
+                      "Run make cr-login again and sign in with the emailed code.[/red]")  # fmt: skip
+    return ok
 
 
-def _login(profile: Path) -> None:
-    ctx = crb.playwright_context(profile, False)
+def _signed_in_page(ctx: Any, sel: crb.Selectors) -> bool:
+    for page in list(getattr(ctx, "pages", []) or []):
+        with contextlib.suppress(Exception):  # a page mid-navigation or just closed
+            if crb.logged_in(page, sel):
+                return True
+    return False
+
+
+def _login(profile: Path, sel: crb.Selectors, context_factory: crb.ContextFactory,
+           sleep: Callable[[float], None], clock: Callable[[], float]) -> bool:  # fmt: skip
+    ctx = context_factory(profile, False)
     try:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(LOGIN_URL)
-        console.print("Log in to Content Rewards in the browser window, then close the window.")
-        deadline = time.monotonic() + LOGIN_WAIT_S
-        while time.monotonic() < deadline and ctx.pages:
-            time.sleep(2)
+        console.print("Sign in to Content Rewards in the browser window with the emailed 6-digit code "
+                      "(not Google). It saves and closes by itself once you are in.")  # fmt: skip
+        deadline = clock() + LOGIN_WAIT_S
+        while clock() < deadline and ctx.pages:
+            if _signed_in_page(ctx, sel):
+                sleep(3)  # let the site finish setting its cookies
+                crb.save_state(ctx, profile)
+                return True
+            sleep(2)
+        return False
     finally:
         try:
             ctx.close()
