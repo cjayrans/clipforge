@@ -56,12 +56,6 @@ def test_a_recheck_reads_without_joining_and_resumes_when_every_rule_holds(
         assert row.status is CampaignStatus.PAUSED
         set_flag(s, recheck.version_flag(cid), "1")  # checked with an older catalogue
         assert recheck.due(s) == [cid]
-        from clipforge.discover import confirm
-
-        for r in confirm.pending(row):  # the operator already confirmed the one-time actions
-            from clipforge.discover.verdict import rule_key
-
-            set_flag(s, confirm.flag_key(cid, rule_key(r.text)), "confirmed")
     # the sound rule is gone from the brief: everything now holds
     out, page = _recheck(on, db, cid, RULES)
     assert "ACTIVE" in out
@@ -73,13 +67,3 @@ def test_a_recheck_reads_without_joining_and_resumes_when_every_rule_holds(
         assert kinds == ["join", "read"]
         assert get_flag(s, recheck.version_flag(cid)) == str(CATALOGUE_VERSION)
         assert recheck.due(s) == []
-
-
-def test_without_confirmations_a_recheck_waits_for_the_operator(on: Settings, db: sessionmaker[Session]) -> None:
-    _join(on, db, Fetcher())
-    with session_scope(db) as s:
-        cid = s.scalars(select(CampaignRow)).one().id
-    out, _ = _recheck(on, db, cid, RULES)
-    assert "until you confirm 1 rule(s)" in out
-    with session_scope(db) as s:
-        assert s.get(CampaignRow, cid).status is CampaignStatus.PAUSED  # type: ignore[union-attr]

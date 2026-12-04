@@ -23,7 +23,7 @@ from typing import Literal
 from clipforge.schemas import RuleCategory
 
 Kind = Literal["field", "policy", "fact", "operator", "none"]
-CATALOGUE_VERSION = 3  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
+CATALOGUE_VERSION = 4  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
 # original_clips, no_platform_branding, operator_action (operator); v3: no_ai_editing policy, audience facts assumed met
 
 
@@ -51,7 +51,7 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("requirements_doc", "policy", C.OTHER, "A pointer to an external requirements document (Google Doc, Notion, web page) with more rules (params.urls). Its text is read and its rules are listed separately."),
     Capability("original_clips", "policy", C.BANNED_CONTENT, "Clips must be original: cut by us from the source, not stolen from or recycled from other clippers or the streamer's own pages, no fake reactions."),
     Capability("no_platform_branding", "policy", C.OTHER, "No logos or UI of other platforms (YouTube, TikTok, Instagram, Snapchat) in the edit."),
-    Capability("operator_action", "operator", C.ACCOUNT_REQUIREMENTS, "Something the account owner does once by hand: join a community/Discord/Whop, put links in the bio, tag accounts on the profile, send analytics or screen recordings when asked."),
+    Capability("operator_action", "none", C.ACCOUNT_REQUIREMENTS, "Never asked of Carson (2026-12-04: he does no manual tasks; such campaigns are skipped). Something the account owner would do by hand: join a community/Discord/Whop, put links in the bio, tag accounts on the profile, send analytics or screen recordings when asked."),
     Capability("banned_topics", "field", C.BANNED_CONTENT, "Content clips must not show (params.topics, short words like spoilers, cutscenes, nudity)."),
     Capability("vertical_hd", "policy", C.OTHER, "Vertical 9:16, HD quality, no black bars, no watermark of another app."),
     Capability("never_delete_posts", "policy", C.POSTING_LIMITS, "Posts must stay up for N days or must not be deleted (params.days)."),

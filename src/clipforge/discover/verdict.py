@@ -353,11 +353,8 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             if need is None:
                 return _rule(r, Q, "no follower count given")
             missing = [pl for pl in plats if pl in ours and Platform(pl) not in ctx.facts.followers]
-            if missing:
-                if rule_key(r.text) in ctx.confirmed:
-                    return _rule(r, S, "confirmed by the operator")
-                return _rule(r, Q, OPERATOR_WHY + f"confirm you have at least {need:g} followers on "
-                             f"{', '.join(missing)} (or enter the counts in config)")  # fmt: skip
+            if missing:  # Carson, 2026-12-04: never asked; assumed met until counts are in config
+                return _rule(r, S, f"assumed met (needs {need:g} followers): no count entered yet")
             low = [pl for pl in plats if pl in ours and ctx.facts.followers[Platform(pl)] < need]
             return _rule(r, U, f"needs {need:g} followers on {', '.join(low)}") if low else _rule(r, S)
     return _rule(r, U, f"no verdict logic for {cap.id}")  # pragma: no cover - every catalogue id is handled above

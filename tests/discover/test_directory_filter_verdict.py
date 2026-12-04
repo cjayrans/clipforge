@@ -8,7 +8,7 @@ import pytest
 from clipforge.config import AccountFacts, DiscoveryConfig
 from clipforge.discover.directory import DirectoryError, parse_detail, parse_directory
 from clipforge.discover.filter import best_rate, screen_detail, screen_listing
-from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge, needs_operator, quote_found
+from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge, quote_found
 from clipforge.schemas import Platform, RuleVerdict
 from tests.discover.pages import card, detail_page, directory, url
 
@@ -169,9 +169,7 @@ def test_only_after_join_unclear_rules_are_deferred() -> None:
     assert tier1.verdict is RuleVerdict.SUPPORTED
     assert "assumed met" in tier1.why
     facts = judge(rule("Accounts need 1000 followers", "followers_min", "account_requirements", count=1000), ctx)
-    # a missing follower count is the operator's to confirm (Telegram, after joining): it never blocks the join
-    assert facts.verdict is RuleVerdict.UNCLEAR
-    assert facts.deferred
-    assert needs_operator(facts)
+    assert facts.verdict is RuleVerdict.SUPPORTED  # an unknown follower count is assumed met too (never asked)
+    assert "assumed met" in facts.why
     vague = ExtractedRule("Use the official sound", "other", None, unclear=True, why="which sound?")
     assert not judge(vague, ctx).deferred
