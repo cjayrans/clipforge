@@ -452,8 +452,9 @@ def discover_run(
 
 @cr_app.command("login")
 def cr_login(ctx: typer.Context) -> None:
-    """Open the browser profile on the login page; log in by hand, then close the window. Use `make cr-login`."""
-    _delegate(ctx, "cr login", with_session=False)
+    """Open the browser on the login page; sign in by hand with the emailed code. Saves and exits by itself."""
+    if not _delegate(ctx, "cr login", with_session=False):
+        raise typer.Exit(EXIT_CHECK_FAILED)
 
 
 @cr_app.command("inspect")

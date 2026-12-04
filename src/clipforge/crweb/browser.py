@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
+import os
 import random
 import time
 from collections.abc import Callable, Iterator
@@ -75,11 +77,17 @@ class Selectors:
     submissions_url: str
     submission_row: str
     rejection_reason: str
+    # Elements only a signed-in session shows (the account sidebar). Optional: older files lack it.
+    signed_in_markers: list[str] = field(default_factory=list)
+    # Optional steps: a confirm button in a dialog after "Join Campaign" (clicked only if it shows up), and the
+    # "I've read the requirements" checkbox of the submit form. Empty = no such step.
+    join_confirm: str = ""
+    submit_accept: str = ""
 
     @classmethod
     def load(cls, path: Path) -> Selectors:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return cls(**{k: raw[k] for k in cls.__dataclass_fields__})
+        return cls(**{k: raw[k] for k in cls.__dataclass_fields__ if k in raw})
 
 
 def halted(session: Session) -> str | None:
@@ -117,7 +125,52 @@ def check_page(page: Page, sel: Selectors) -> None:
             raise StopAutomation("login_prompt", f"login prompt on the page ({marker})")
 
 
+def on_site_page(page: Page) -> bool:
+    """A contentrewards.com page other than the login page."""
+    url = page.url or ""
+    if not url.startswith("http") or hosted_on(url) != "contentrewards":
+        return False
+    path = urlsplit(url).path
+    return "/login" not in path and "/signin" not in path
+
+
+def logged_in(page: Page, sel: Selectors) -> bool:
+    """A contentrewards.com page of a signed-in session: every signed-in marker (the account sidebar) is there. The
+    signed-in dashboard still holds a hidden sign-in link (2026-12-03), so the absence of one proves nothing; without
+    configured markers it falls back to that absence."""
+    if not on_site_page(page):
+        return False
+    if sel.signed_in_markers:
+        return all(page.locator(m).count() > 0 for m in sel.signed_in_markers)
+    return not any(page.locator(m).count() > 0 for m in sel.login_markers)
+
+
 ContextFactory = Callable[[Path, bool], Any]  # (profile dir, headless) -> context with .pages / .new_page() / .close()
+
+
+def state_path(profile: Path) -> Path:
+    """Cookies saved after the operator's login, next to the profile. Chromium drops session cookies (no expiry)
+    when the browser closes, so the profile alone does not keep a Content Rewards login; this file does."""
+    return profile.parent / "cr-state.json"
+
+
+def save_state(ctx: Any, profile: Path) -> Path:
+    path = state_path(profile)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ctx.storage_state(path=str(path))
+    os.chmod(path, 0o600)
+    return path
+
+
+def restore_state(ctx: Any, profile: Path) -> int:
+    """Add the saved cookies (session cookies included) to a freshly opened context; returns how many."""
+    path = state_path(profile)
+    if not path.is_file():
+        return 0
+    cookies = json.loads(path.read_text(encoding="utf-8")).get("cookies", [])
+    if cookies:
+        ctx.add_cookies(cookies)
+    return len(cookies)
 
 
 def playwright_context(profile: Path, headless: bool) -> Any:  # pragma: no cover - real browser
@@ -126,6 +179,7 @@ def playwright_context(profile: Path, headless: bool) -> Any:  # pragma: no cove
     pw = sync_playwright().start()
     ctx = pw.chromium.launch_persistent_context(str(profile), headless=headless, locale="en-US")
     setattr(ctx, "_clipforge_pw", pw)  # noqa: B010 - stopped in Browser.open's finally
+    restore_state(ctx, profile)
     return ctx
 
 
@@ -176,6 +230,26 @@ class CRSession:
 
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
+
+    def wait_any(self, selectors: list[str], what: str, *, seconds: float = 20.0) -> str:
+        """Wait (page time, no extra pause) until one of `selectors` is on the page; returns it. Otherwise the page is
+        unexpected: StopAutomation."""
+        wanted = [x for x in selectors if x]
+        for _ in range(max(1, int(seconds * 2))):
+            for selector in wanted:
+                if self.present(selector):
+                    return selector
+            self.page.wait_for_timeout(500)
+        check_page(self.page, self.sel)
+        raise StopAutomation("unexpected_page", f"{what} not found ({' | '.join(wanted)})")
+
+    def wait_gone(self, selector: str, what: str, *, seconds: float = 20.0) -> None:
+        for _ in range(max(1, int(seconds * 2))):
+            if not self.present(selector):
+                check_page(self.page, self.sel)
+                return
+            self.page.wait_for_timeout(500)
+        raise StopAutomation("unexpected_page", f"{what} did not happen ({selector} still on the page)")
 
 
 @contextlib.contextmanager

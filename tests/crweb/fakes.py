@@ -101,4 +101,5 @@ SEL = Selectors(
     submissions_url="https://contentrewards.com/c/submissions",
     submission_row="[data-submission-id]",
     rejection_reason="text=Reason",
+    signed_in_markers=["text=Earnings"],
 )

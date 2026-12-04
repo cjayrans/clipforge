@@ -186,6 +186,34 @@ def test_submit_marks_the_submission_submitted(on: Settings, db: sessionmaker[Se
     assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=5)) == 0
 
 
+def test_submit_ticks_the_requirements_box_and_counts_the_closed_form_as_done(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    """The real form (2026-12-03): link box, "I've read the requirements" checkbox, Submit clip; no success text
+    known, so the form closing is the confirmation."""
+    from dataclasses import replace
+
+    with session_scope(db) as s:
+        sub_id = _live_post(Factory(s)).id
+    screens = {
+        CAMP: Screen(CAMP, elements={"text=Submit": ""}, clicks={"text=Submit": "form"}),
+        "form": Screen(CAMP, elements={"input[type='url']": "", "box": "", "button[type='submit']": ""},
+                       clicks={"button[type='submit']": "closed"}),
+        "closed": Screen(CAMP, elements={"text=Submit": ""}),
+    }  # fmt: skip
+    page = FakePage(screens)
+    sel = replace(SEL, submit_accept="box", submit_success="")
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=sel, sleep=lambda _s: None)
+    assert submit_due(on, db, browser=br, now=NOW + timedelta(minutes=2)) == 1
+    acts = page.actions
+    i_fill = acts.index(("fill", "input[type='url']=https://www.tiktok.com/@x/video/1"))
+    assert i_fill < acts.index(("click", "box")) < acts.index(("click", "button[type='submit']"))
+    with session_scope(db) as s:
+        sub = s.get(SubmissionRow, sub_id)
+        assert sub is not None
+        assert sub.state is SubmissionState.SUBMITTED
+
+
 def test_a_failed_submit_alerts_to_submit_by_hand_and_is_not_retried(on: Settings, db: sessionmaker[Session]) -> None:
     with session_scope(db) as s:
         sub_id = _live_post(Factory(s)).id

@@ -97,9 +97,15 @@ def submit_due(
         with browser.open() as cr:
             cr.goto(item.submission_url)
             cr.click(sel.submit_open, "the Submit button")
+            cr.wait_any([sel.submit_url_input], "the submit form")
             cr.fill(sel.submit_url_input, item.post_url, "the post URL field")
+            if sel.submit_accept:
+                cr.click(sel.submit_accept, "the requirements checkbox")
             cr.click(sel.submit_confirm, "the confirm button")
-            cr.require(sel.submit_success, "the submitted confirmation")
+            if sel.submit_success:
+                cr.wait_any([sel.submit_success], "the submitted confirmation")
+            else:  # no confirmation text known: the form closing is the confirmation
+                cr.wait_gone(sel.submit_url_input, "closing the submit form")
     except StopAutomation as exc:
         _failed(factory, item, action_id, f"automation stopped: {exc}", halted=True)
         return 0

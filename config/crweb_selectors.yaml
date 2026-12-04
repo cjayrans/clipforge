@@ -1,29 +1,42 @@
 # Content Rewards web UI selectors for the paced browser (crweb/). Generic UI only: no campaign data.
 #
-# NOT VERIFIED YET. Joining and submitting stay off until the operator has logged in (`make cr-login`) and these were
-# checked against real pages with `cf cr inspect <campaign url>` (read-only: it only dumps the page structure). Then set
-# `verified: true` here AND `crweb.enabled: true` in config/clipforge.yaml. Until both are true, every join is a Telegram
-# Join button and every submission is the manual Submit-now message.
-verified: false
+# Joining and submitting run only when `verified: true` here AND `crweb.enabled: true` in config/clipforge.yaml;
+# otherwise every join is a Telegram Join button and every submission the manual Submit-now message. Re-check with
+# `cf cr inspect <campaign url>` (read-only) whenever Content Rewards changes its pages.
+verified: true   # 2026-12-03: join and submit selectors checked on real signed-in pages (see below)
 
 # Signs that the session is not usable: automation stops, alerts, and never retries.
-login_markers: ["a[href^='/login']", "text=Sign in"]
+# Only visible elements count: the signed-in dashboard keeps a hidden sign-in link in its markup (2026-12-03).
+login_markers: ["a[href^='/login'] >> visible=true", "text=Sign in >> visible=true"]
+# The account sidebar, shown only when signed in (seen on /c/discover, 2026-12-03): Analytics, Submissions, Drafts,
+# Earnings, Settings. `cf cr login` saves the session once all of these are on the page.
+signed_in_markers: ["text=Drafts >> visible=true", "text=Earnings >> visible=true"]
 captcha_frames: ["hcaptcha.com", "recaptcha", "challenges.cloudflare.com", "turnstile"]
 captcha_markers: ["text=Verify you are human", "text=I'm not a robot", "iframe[title*='challenge']"]
 
-# Campaign page (https://contentrewards.com/c/campaigns/<id>). Read from the public page on 2026-11-27: the button
-# text is "Join Campaign"; what shows after joining is unknown until inspected.
-join_button: "text=Join Campaign"
-joined_marker: "text=Submit"            # GUESS: replace after `cf cr inspect`
+# Checked 2026-12-03 against the signed-in pages with `cf cr inspect` and a read-only look at the submit form (opened,
+# read, closed with Escape; nothing typed or submitted):
+# - campaign page, not joined: button "Join Campaign"; joined: "Joined" and a button "Submit clip".
+# - "Submit clip" opens a dialog: textbox "Clip link" (input type=url), a checkbox "I've read the requirements and
+#   accept that non-compliant clips may be auto-rejected.", and a "Submit clip" button (disabled until filled).
+#   Rules shown in it: posted from a linked account, not submitted elsewhere, posted within the last 30 minutes.
+# Not seen yet (no join or submission done by automation so far): a dialog after "Join Campaign" and what the submit
+# dialog shows after submitting. Join clicks a confirm button only if one shows up; a submission counts as done when
+# the dialog closes. Anything else stops automation with a screenshot and an alert (never retried).
+join_button: 'role=button[name="Join Campaign"]'
+join_confirm: 'role=dialog >> role=button[name=/join/i]'
+joined_marker: 'role=button[name="Submit clip"]'
 brief_container: "main"                 # the full brief (requirements, files) after joining
 
 # Submitting a post URL from the campaign page.
-submit_open: "text=Submit"              # GUESS
-submit_url_input: "input[type='url']"   # GUESS
-submit_confirm: "button[type='submit']" # GUESS
-submit_success: "text=Submitted"        # GUESS
+submit_open: 'main >> role=button[name="Submit clip"]'
+submit_url_input: 'role=dialog >> input[type="url"]'
+submit_accept: 'role=dialog >> role=checkbox'
+submit_confirm: 'role=dialog >> role=button[name="Submit clip"]'
+submit_success: ""                      # empty: the dialog closing is the confirmation
 
-# Our submissions (weekly read of rejection reasons).
-submissions_url: "https://contentrewards.com/c/submissions"  # GUESS
-submission_row: "[data-submission-id]"  # GUESS
+# Our submissions (weekly read of rejection reasons). The page exists ("Your submissions": Approved, Pending,
+# Rejected, Deleted); its rows are not known yet (no submissions so far).
+submissions_url: "https://contentrewards.com/c/submissions"
+submission_row: "[data-submission-id]"  # GUESS: no rows to inspect yet
 rejection_reason: "text=Reason"         # GUESS

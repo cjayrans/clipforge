@@ -21,9 +21,9 @@ from tests.support.pipeline_fixtures import add_campaign
 NOW = datetime(2026, 11, 22, 18, 0, tzinfo=UTC)
 
 
-def _spend(session: Session, app: AppConfig, usd: float) -> None:
+def _spend(session: Session, app: AppConfig, usd: float, at: datetime = NOW) -> None:
     # Sonnet output: $10 per million tokens.
-    costs.record(session, app, "anthropic", "claude-sonnet-5-5", usd * 100_000, "output_tokens", at=NOW)
+    costs.record(session, app, "anthropic", "claude-sonnet-5-5", usd * 100_000, "output_tokens", at=at)
 
 
 def test_spend_cap_pauses_pipeline(app_config: AppConfig, session: Session) -> None:
@@ -58,7 +58,8 @@ def test_pipeline_pauses_at_cap(settings: Settings) -> None:
     engine = make_engine(settings.database_url)
     session = make_session_factory(engine)()
     try:
-        _spend(session, settings.app, settings.app.monthly_api_cap_usd)
+        # run_once reads the real clock: spend in the current month (a fixed date broke on 1 Dec 2026).
+        _spend(session, settings.app, settings.app.monthly_api_cap_usd, at=datetime.now(UTC))
         session.commit()
         report = run_once(settings)
         assert report.paused is not None
