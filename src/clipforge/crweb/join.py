@@ -126,7 +126,10 @@ def join_campaign(
             cr.goto(url)
             if not cr.present(sel.joined_marker):
                 cr.click(sel.join_button, "Join Campaign button")
-                cr.require(sel.joined_marker, "the joined campaign page")
+                seen = cr.wait_any([sel.joined_marker, sel.join_confirm], "the joined campaign page")
+                if seen != sel.joined_marker:  # a confirm dialog came first
+                    cr.click(sel.join_confirm, "the join confirm button")
+                    cr.wait_any([sel.joined_marker], "the joined campaign page")
             brief = cr.text(sel.brief_container, "the campaign brief")
     except StopAutomation as exc:
         with session_scope(factory) as s:

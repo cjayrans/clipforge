@@ -79,6 +79,10 @@ class Selectors:
     rejection_reason: str
     # Elements only a signed-in session shows (the account sidebar). Optional: older files lack it.
     signed_in_markers: list[str] = field(default_factory=list)
+    # Optional steps: a confirm button in a dialog after "Join Campaign" (clicked only if it shows up), and the
+    # "I've read the requirements" checkbox of the submit form. Empty = no such step.
+    join_confirm: str = ""
+    submit_accept: str = ""
 
     @classmethod
     def load(cls, path: Path) -> Selectors:
@@ -226,6 +230,26 @@ class CRSession:
 
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
+
+    def wait_any(self, selectors: list[str], what: str, *, seconds: float = 20.0) -> str:
+        """Wait (page time, no extra pause) until one of `selectors` is on the page; returns it. Otherwise the page is
+        unexpected: StopAutomation."""
+        wanted = [x for x in selectors if x]
+        for _ in range(max(1, int(seconds * 2))):
+            for selector in wanted:
+                if self.present(selector):
+                    return selector
+            self.page.wait_for_timeout(500)
+        check_page(self.page, self.sel)
+        raise StopAutomation("unexpected_page", f"{what} not found ({' | '.join(wanted)})")
+
+    def wait_gone(self, selector: str, what: str, *, seconds: float = 20.0) -> None:
+        for _ in range(max(1, int(seconds * 2))):
+            if not self.present(selector):
+                check_page(self.page, self.sel)
+                return
+            self.page.wait_for_timeout(500)
+        raise StopAutomation("unexpected_page", f"{what} did not happen ({selector} still on the page)")
 
 
 @contextlib.contextmanager

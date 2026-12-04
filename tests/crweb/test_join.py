@@ -174,3 +174,34 @@ def test_a_deferred_join_still_unclear_after_joining_is_paused_and_logged(
         outcome = s.scalars(select(RuleGapRow).where(RuleGapRow.stage == "join_outcome")).one()
         assert outcome.verdict == "paused"
         assert "still blocked after joining" in outcome.why
+
+
+def test_a_confirm_dialog_after_join_is_confirmed(on: Settings, db: sessionmaker[Session]) -> None:
+    """Content Rewards may ask to confirm after "Join Campaign" (not seen yet): the confirm button is clicked only
+    when that dialog shows up."""
+    from dataclasses import replace
+
+    import tests.crweb.fakes as fakes
+
+    screens = {
+        CAMP: Screen(CAMP, elements={"text=Join Campaign": ""}, clicks={"text=Join Campaign": "confirm"}),
+        "confirm": Screen(CAMP, elements={"dialog-join": ""}, clicks={"dialog-join": "joined"}),
+        "joined": Screen(CAMP, elements={"text=Submit": "", "main": GOOD}),
+    }
+    old = fakes.SEL
+    try:
+        globals()["SEL"] = replace(old, join_confirm="dialog-join")
+        decision, page = run(on, db, screens, GOOD_RULES)
+    finally:
+        globals()["SEL"] = old
+    assert decision == "joined"
+    assert ("click", "dialog-join") in page.actions
+
+
+def test_a_join_that_never_shows_the_joined_page_halts(on: Settings, db: sessionmaker[Session]) -> None:
+    screens = {CAMP: Screen(CAMP, elements={"text=Join Campaign": ""}, clicks={"text=Join Campaign": "odd"}),
+               "odd": Screen(CAMP, elements={"text=Something else": ""})}  # fmt: skip
+    decision, _ = run(on, db, screens, GOOD_RULES)
+    assert decision != "joined"
+    with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).all() == []
