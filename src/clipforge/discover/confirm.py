@@ -5,8 +5,9 @@ decided in code (`discover.verdict`) and never asked.
 
 A joined campaign whose only open rules are these stays PAUSED and the operator gets a Telegram message listing
 exactly what to do, with a Confirm button (`review/discovery.py`). A button confirms only the rules of its own
-message. Confirming stores one flag per rule (`rule_ok:<campaign id>:<rule key>`, actor operator) and re-checks the campaign from its saved page text: it becomes
-ACTIVE only if every rule is now supported (invariant 16; `campaign_gen.register(allow_resume=True)`).
+message. Confirming stores one flag per rule (`rule_ok:<campaign id>:<rule key>`, actor operator) and re-checks
+the campaign from its saved page text: it becomes ACTIVE only if every rule is now supported (invariant 16;
+`campaign_gen.register(allow_resume=True)`).
 """
 
 from __future__ import annotations
