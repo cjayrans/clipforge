@@ -128,8 +128,8 @@ class SlotTimes(_Strict):
 
 class AccountFacts(_Strict):
     """finder-v3: the operator's own numbers for an account set, entered by hand from the platforms' analytics.
-    Campaign audience rules (tier-1 share, engagement, followers) are compared against these; an unknown fact makes
-    such a rule `unclear` (the campaign is skipped and the gap logged), never assumed."""
+    Campaign audience rules (tier-1 share, engagement, followers) are compared against these. An unknown tier-1 share
+    or engagement rate is assumed met (Carson, 2026-12-04); an unknown follower count is asked in Telegram."""
 
     tier1_audience_pct: float | None = Field(default=None, ge=0, le=100)
     engagement_rate_pct: float | None = Field(default=None, ge=0, le=100)

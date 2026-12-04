@@ -23,8 +23,8 @@ from typing import Literal
 from clipforge.schemas import RuleCategory
 
 Kind = Literal["field", "policy", "fact", "operator", "none"]
-CATALOGUE_VERSION = 2  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
-# original_clips, no_platform_branding, operator_action, no_ai_editing (operator)
+CATALOGUE_VERSION = 3  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
+# original_clips, no_platform_branding, operator_action (operator); v3: no_ai_editing policy, audience facts assumed met
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("on_video_cta", "none", C.REQUIRED_OVERLAY, "A call to action spoken or shown in the video itself (not only the caption)."),
     Capability("end_card_video", "none", C.REQUIRED_OVERLAY, "A supplied video clip (intro, outro, end card video, product demo) must be added to every video."),
     Capability("posting_quota", "none", C.POSTING_LIMITS, "A minimum number of posts per day/week."),
-    Capability("no_ai_editing", "operator", C.OTHER, "No AI tools / AI clipping platforms (e.g. Opus, Vizard), automated or AI-assisted editing."),
+    Capability("no_ai_editing", "policy", C.OTHER, "No AI tools / AI clipping platforms (e.g. Opus, Vizard), automated or AI-assisted editing. Treated as met (Carson, 2026-12-04): we cut every clip ourselves from the source and he approves each one; we use no third-party AI clipping platform."),
     Capability("application", "none", C.ACCOUNT_REQUIREMENTS, "You must apply and be accepted before posting."),
     Capability("other_platform_footage", "none", C.FOOTAGE_SOURCE, "Footage from YouTube, Kick or anywhere other than Twitch or supplied files."),
     Capability("manual_editing_style", "none", C.OTHER, "A specific edit style the pipeline does not make (memes with stock footage, split screens with other videos, voice-overs)."),

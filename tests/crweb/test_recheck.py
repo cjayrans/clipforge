@@ -80,6 +80,6 @@ def test_without_confirmations_a_recheck_waits_for_the_operator(on: Settings, db
     with session_scope(db) as s:
         cid = s.scalars(select(CampaignRow)).one().id
     out, _ = _recheck(on, db, cid, RULES)
-    assert "until you confirm 2 rule(s)" in out
+    assert "until you confirm 1 rule(s)" in out
     with session_scope(db) as s:
         assert s.get(CampaignRow, cid).status is CampaignStatus.PAUSED  # type: ignore[union-attr]

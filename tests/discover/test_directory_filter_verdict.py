@@ -89,7 +89,7 @@ def rule(text: str, cap: str | None, category: str = "other", **params: object) 
         (rule("No spoilers", "banned_topics", "banned_content", topics=["spoilers"]), RuleVerdict.SUPPORTED),
         (rule("Keep posts up for 30 days", "never_delete_posts", "posting_limits", days=30), RuleVerdict.SUPPORTED),
         (rule("Must use the official sound", "required_sound", "audio_requirements"), RuleVerdict.UNSUPPORTED),
-        (rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), RuleVerdict.UNCLEAR),
+        (rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), RuleVerdict.SUPPORTED),
         (rule("Clips must be at least two minutes", "clip_length", "clip_length", min_s=120), RuleVerdict.UNCLEAR),
         (rule("twitch.tv/streamer_a", "twitch_vods", "footage_source", channels=["Not A Login!"]), RuleVerdict.UNCLEAR),
         (rule("No spoilers", "banned_topics", "banned_content", topics=["politics"]), RuleVerdict.UNSUPPORTED),
@@ -144,7 +144,10 @@ def test_verdicts_never_guess_and_policy_quotes_must_fit() -> None:
     assert judge(rule("Make it funny", "never_delete_posts"), ctx).verdict is RuleVerdict.UNCLEAR
 
 
-AFTER = "Clip Streamer C's GTA 6 streams. Check the requirement doc for more details. Use the official sound."
+AFTER = (
+    "Clip Streamer C's GTA 6 streams. Check the requirement doc for more details. Use the official sound. "
+    "Accounts need 1000 followers."
+)
 
 
 def test_only_after_join_unclear_rules_are_deferred() -> None:
@@ -161,8 +164,12 @@ def test_only_after_join_unclear_rules_are_deferred() -> None:
     # never deferred: unsupported, invented quotes, ambiguous rules
     assert not judge(rule("Use the official sound", "required_sound", "audio_requirements"), ctx).deferred
     assert not judge(rule("Check the requirement doc, then post daily", "twitch_vods", channels=[]), ctx).deferred
-    facts = judge(rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), ctx)
-    # a missing account fact is the operator's to confirm (Telegram, after joining): it never blocks the join
+    # an unknown tier-1 share is assumed met (Carson, 2026-12-04): never asked
+    tier1 = judge(rule("Accounts need 40% US audience", "audience_tier1_min", "account_requirements", percent=40), ctx)
+    assert tier1.verdict is RuleVerdict.SUPPORTED
+    assert "assumed met" in tier1.why
+    facts = judge(rule("Accounts need 1000 followers", "followers_min", "account_requirements", count=1000), ctx)
+    # a missing follower count is the operator's to confirm (Telegram, after joining): it never blocks the join
     assert facts.verdict is RuleVerdict.UNCLEAR
     assert facts.deferred
     assert needs_operator(facts)

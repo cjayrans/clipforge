@@ -1,12 +1,11 @@
 """Operator confirmations (finder-v3, 2026-12-04): campaign rules only the account owner can satisfy, once, by hand
-(join the campaign's community, put links in the bio, send analytics when asked, an account fact we have no number
-for, accepting a "no AI tools" rule). Code never does or assumes them.
+(join the campaign's community, put links in the bio, send analytics when asked, a follower count we have no number
+for). Code never does or assumes them. Since 2026-12-04 (Carson) "no AI tools" rules and tier-1/engagement minimums are
+decided in code (`discover.verdict`) and never asked.
 
 A joined campaign whose only open rules are these stays PAUSED and the operator gets a Telegram message listing
-exactly what to do, with a Confirm button (`review/discovery.py`); a "no AI tools" rule always gets its own message
-and button (a decision about risk, never bundled). A button confirms only the rules of its own message. Confirming
-stores one flag per rule
-(`rule_ok:<campaign id>:<rule key>`, actor operator) and re-checks the campaign from its saved page text: it becomes
+exactly what to do, with a Confirm button (`review/discovery.py`). A button confirms only the rules of its own
+message. Confirming stores one flag per rule (`rule_ok:<campaign id>:<rule key>`, actor operator) and re-checks the campaign from its saved page text: it becomes
 ACTIVE only if every rule is now supported (invariant 16; `campaign_gen.register(allow_resume=True)`).
 """
 
@@ -55,30 +54,17 @@ def only_operator_left(row: CampaignRow) -> bool:
     return row.status is CampaignStatus.PAUSED and bool(open_rules) and all(needs_operator(r) for r in open_rules)
 
 
-AI_CAPABILITY = "no_ai_editing"
-
-
 def group_id(rules: list[CampaignRule]) -> str:
     return hashlib.sha256(",".join(sorted(rule_key(r.text) for r in rules)).encode()).hexdigest()[:8]
 
 
 def groups(row: CampaignRow) -> list[list[CampaignRule]]:
-    """The pending rules, as the operator decides them: every "no AI tools" rule on its own (a real decision about
-    risk, never bundled with "done" tasks), the one-time tasks together."""
+    """The pending rules, as the operator confirms them: one message for all of a campaign's one-time tasks."""
     todo = pending(row)
-    ai = [[r] for r in todo if r.capability == AI_CAPABILITY]
-    rest = [r for r in todo if r.capability != AI_CAPABILITY]
-    return ([rest] if rest else []) + ai
+    return [todo] if todo else []
 
 
 def message(row: CampaignRow, group: list[CampaignRule]) -> str:
-    if group and group[0].capability == AI_CAPABILITY:
-        return (
-            f'DECISION NEEDED: {row.name}\nThis campaign forbids AI clipping tools: "{group[0].text[:200]}"\n'
-            "clipforge uses AI to find moments and write hooks (you approve every clip). If the campaign treats that "
-            'as an AI clipping tool, clips can be rejected or pay clawed back. Tap "I accept this risk" only if '
-            "you decide it is fine for this campaign; otherwise ignore this message and it stays paused."
-        )
     lines = [
         f"ALMOST READY: {row.name}",
         "Joined and checked. These need you once (we never do them for you):",

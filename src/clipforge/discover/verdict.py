@@ -336,6 +336,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             | "vertical_hd"
             | "original_clips"
             | "no_platform_branding"
+            | "no_ai_editing"
         ):
             return _rule(r, S)
         case "audience_tier1_min" | "engagement_min":
@@ -343,13 +344,8 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             have = ctx.facts.tier1_audience_pct if cap.id == "audience_tier1_min" else ctx.facts.engagement_rate_pct
             if need is None:
                 return _rule(r, Q, "no percentage given")
-            if have is None:
-                if rule_key(r.text) in ctx.confirmed:
-                    return _rule(r, S, "confirmed by the operator")
-                field = "tier1_audience_pct" if cap.id == "audience_tier1_min" else "engagement_rate_pct"
-                what = "tier-1 audience" if cap.id == "audience_tier1_min" else "engagement rate"
-                return _rule(r, Q, OPERATOR_WHY + f"confirm your account's {what} is at least {need:g}% "
-                             f"(or enter account_sets.<set>.facts.{field} in config)")  # fmt: skip
+            if have is None:  # Carson, 2026-12-04: treat as met until real analytics numbers are in config
+                return _rule(r, S, f"assumed met (needs {need:g}%): no analytics number entered yet")
             return _rule(r, S) if have >= need else _rule(r, U, f"needs {need:g}%, the account has {have:g}%")
         case "followers_min":
             need = _num(p.get("count"))
@@ -368,11 +364,6 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
 
 
 def _operator_task(capability: str, text: str) -> str:
-    if capability == "no_ai_editing":
-        return (
-            "this campaign forbids AI clipping tools. clipforge uses AI to find moments and write hooks (you approve "
-            "every clip). Confirm only if you accept that risk: " + text[:200]
-        )
     return "do it yourself once, or check that it is true for your account: " + text[:240]
 
 
