@@ -47,6 +47,8 @@ def test_gta_profile_catalogue_rubric_and_weights() -> None:
         "story_reveal": "reject",
         "media_alone": "reject",
         "no_event": "reject",
+        "self_harm": "reject",  # platform rules: Instagram and TikTok remove fictional suicide/self-harm
+        "extreme_gore": "reject",  # TikTok removes "anything extremely gory"
         "cutscene_part": "penalize",
     }
     assert {r.id for r in p.review_flags} == {"sexual", "graphic"}

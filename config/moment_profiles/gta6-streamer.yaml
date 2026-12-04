@@ -229,6 +229,23 @@ skip_rules:
     label: Menu, loading or just chatting
     description: A menu, loading screen, settings talk or just chatting, with no event on screen.
     action: reject
+  # Platform rules (checked 2026-12-04): Instagram removes fictional depictions of suicide or self-harm (Meta, Oct
+  # 2019: "fictional depictions of self-harm or suicide ... drawings or memes or content from films or comics");
+  # TikTok: "We don't allow showing ... suicide or self-harm", no fiction exception, and removes "anything extremely
+  # gory". Ordinary game shooting, killing and dying is allowed on all three (YouTube: "we do not remove dramatized
+  # violence ... such as with animated content or video games"; TikTok at most limits reach of graphic fictional
+  # violence), so it is never a skip.
+  - id: self_harm
+    label: Suicide or self-harm
+    description: A character (the player or an NPC) deliberately kills or hurts themselves, or the moment is framed
+      as a suicide (shooting themselves, deliberately jumping to their death, the streamer or chat calling it a
+      suicide). Ordinary deaths are NOT this - being shot by others, crashes, accidental falls, "wasted" screens.
+    action: reject
+  - id: extreme_gore
+    label: Extreme gore as the focus
+    description: Lingering, close-up gore is the point of the moment - dismemberment, decapitation, mutilated
+      bodies. Ordinary GTA shooting, blood splatter, kills and deaths are NOT this.
+    action: reject
   - id: cutscene_part
     label: Partly cutscene
     description: A cutscene takes up a large part of the window, but the streamer's reaction is the point.
