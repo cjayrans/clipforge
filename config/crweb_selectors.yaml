@@ -7,7 +7,11 @@
 verified: false
 
 # Signs that the session is not usable: automation stops, alerts, and never retries.
-login_markers: ["a[href^='/login']", "text=Sign in"]
+# Only visible elements count: the signed-in dashboard keeps a hidden sign-in link in its markup (2026-12-03).
+login_markers: ["a[href^='/login'] >> visible=true", "text=Sign in >> visible=true"]
+# The account sidebar, shown only when signed in (seen on /c/discover, 2026-12-03): Analytics, Submissions, Drafts,
+# Earnings, Settings. `cf cr login` saves the session once all of these are on the page.
+signed_in_markers: ["text=Drafts >> visible=true", "text=Earnings >> visible=true"]
 captcha_frames: ["hcaptcha.com", "recaptcha", "challenges.cloudflare.com", "turnstile"]
 captcha_markers: ["text=Verify you are human", "text=I'm not a robot", "iframe[title*='challenge']"]
 

@@ -77,11 +77,13 @@ class Selectors:
     submissions_url: str
     submission_row: str
     rejection_reason: str
+    # Elements only a signed-in session shows (the account sidebar). Optional: older files lack it.
+    signed_in_markers: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path) -> Selectors:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return cls(**{k: raw[k] for k in cls.__dataclass_fields__})
+        return cls(**{k: raw[k] for k in cls.__dataclass_fields__ if k in raw})
 
 
 def halted(session: Session) -> str | None:
@@ -119,14 +121,23 @@ def check_page(page: Page, sel: Selectors) -> None:
             raise StopAutomation("login_prompt", f"login prompt on the page ({marker})")
 
 
-def logged_in(page: Page, sel: Selectors) -> bool:
-    """The page is a contentrewards.com page of a signed-in session: not the login page and no sign-in link."""
+def on_site_page(page: Page) -> bool:
+    """A contentrewards.com page other than the login page."""
     url = page.url or ""
     if not url.startswith("http") or hosted_on(url) != "contentrewards":
         return False
     path = urlsplit(url).path
-    if "/login" in path or "/signin" in path:
+    return "/login" not in path and "/signin" not in path
+
+
+def logged_in(page: Page, sel: Selectors) -> bool:
+    """A contentrewards.com page of a signed-in session: every signed-in marker (the account sidebar) is there. The
+    signed-in dashboard still holds a hidden sign-in link (2026-12-03), so the absence of one proves nothing; without
+    configured markers it falls back to that absence."""
+    if not on_site_page(page):
         return False
+    if sel.signed_in_markers:
+        return all(page.locator(m).count() > 0 for m in sel.signed_in_markers)
     return not any(page.locator(m).count() > 0 for m in sel.login_markers)
 
 

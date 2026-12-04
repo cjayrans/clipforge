@@ -31,6 +31,7 @@ def login(
     context_factory: crb.ContextFactory = crb.playwright_context,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    selectors: crb.Selectors | None = None,
 ) -> bool:
     """Open the persistent profile in a visible browser on the Content Rewards login page. The operator signs in by
     hand (emailed 6-digit code; Google refuses sign-in from automated browsers); this never fills anything. As soon
@@ -39,7 +40,7 @@ def login(
     reachable at http://localhost:6080 only. Returns True when a signed-in session was saved."""
     profile = settings.data_dir / settings.app.crweb.profile_dir
     profile.mkdir(parents=True, exist_ok=True)
-    sel = crb.Selectors.load(Path(settings.app.crweb.selectors_path))
+    sel = selectors or crb.Selectors.load(Path(settings.app.crweb.selectors_path))
     with crb.session_lock(settings.data_dir / "browser" / ".lock"):
         ok = _login(profile, sel, context_factory, sleep, clock)
     if ok:
@@ -50,32 +51,69 @@ def login(
     return ok
 
 
-def _signed_in_page(ctx: Any, sel: crb.Selectors) -> bool:
+def _site_pages(ctx: Any) -> list[Any]:
+    pages = []
     for page in list(getattr(ctx, "pages", []) or []):
         with contextlib.suppress(Exception):  # a page mid-navigation or just closed
+            if crb.on_site_page(page):
+                pages.append(page)
+    return pages
+
+
+def _signed_in(pages: list[Any], sel: crb.Selectors) -> bool:
+    for page in pages:
+        with contextlib.suppress(Exception):
             if crb.logged_in(page, sel):
                 return True
     return False
 
 
-def _login(profile: Path, sel: crb.Selectors, context_factory: crb.ContextFactory,
-           sleep: Callable[[float], None], clock: Callable[[], float]) -> bool:  # fmt: skip
+def _login(
+    profile: Path,
+    sel: crb.Selectors,
+    context_factory: crb.ContextFactory,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+) -> bool:
+    """Waits for a signed-in page. While any contentrewards.com page other than the login page is open, the cookies
+    are saved every few seconds and once more before closing, so a sign-in the markers miss is still kept."""
     ctx = context_factory(profile, False)
+    saved = False
     try:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(LOGIN_URL)
-        console.print("Sign in to Content Rewards in the browser window with the emailed 6-digit code "
-                      "(not Google). It saves and closes by itself once you are in.")  # fmt: skip
+        console.print(
+            "Sign in to Content Rewards in the browser window with the emailed 6-digit code "
+            "(not Google). It saves and closes by itself once you are in."
+        )
         deadline = clock() + LOGIN_WAIT_S
+        next_note = clock() + 30
         while clock() < deadline and ctx.pages:
-            if _signed_in_page(ctx, sel):
-                sleep(3)  # let the site finish setting its cookies
-                crb.save_state(ctx, profile)
-                return True
+            pages = _site_pages(ctx)
+            if pages:
+                with contextlib.suppress(Exception):
+                    crb.save_state(ctx, profile)
+                    saved = True
+                if _signed_in(pages, sel):
+                    sleep(3)  # let the site finish setting its cookies
+                    crb.save_state(ctx, profile)
+                    return True
+            if clock() >= next_note:
+                next_note = clock() + 30
+                urls = [str(getattr(p, "url", ""))[:80] for p in list(getattr(ctx, "pages", []) or [])]
+                console.print(f"waiting for a signed-in page; open: {urls}; session saved so far: {saved}")
             sleep(2)
+        if saved:
+            console.print(
+                "[yellow]No signed-in sidebar seen, but a contentrewards.com page was open: its session was "
+                "saved. cf cr inspect tells whether it is signed in.[/yellow]"
+            )
         return False
     finally:
         try:
+            if _site_pages(ctx):
+                with contextlib.suppress(Exception):
+                    crb.save_state(ctx, profile)
             ctx.close()
         finally:
             pw = getattr(ctx, "_clipforge_pw", None)
