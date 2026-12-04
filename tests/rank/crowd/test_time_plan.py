@@ -129,3 +129,20 @@ def test_a_stage_timeout_inside_watching_drops_the_candidate_and_keeps_the_other
     assert run.stopped.startswith("time:")
     assert len(result.candidates) == 1
     assert sum(1 for w in run.watched if (w.dropped or "").startswith(WATCH_TIMEOUT)) == 1
+
+
+def test_the_skim_runs_only_when_the_crowd_is_thin(
+    tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
+) -> None:
+    runner, calls = fake_runner()
+    many = [ViewerClip(f"c{i}", 200 + i * 300, 230 + i * 300, 100 + i, "crash") for i in range(6)]
+    client = _client(ledger, app_config)
+    result, run = find_moments(
+        client=client, source_id=1, src=tmp_path / "vod.mp4", duration_s=3000.0, campaign=campaign_in(),
+        profile=PROFILE, clips=many, scratch=tmp_path, runner=runner,
+    )  # fmt: skip
+    assert run.skim.chunks == 0
+    assert not any("scale=-2:240,fps=1" in c for c in calls)
+    assert "no skim (enough crowd candidates)" in result.detail_extra
+    _, thin = _find(_client(ledger, app_config), tmp_path, fake_runner()[0])  # 2 viewer clips: fallback skim
+    assert thin.skim.chunks == 3

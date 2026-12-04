@@ -93,6 +93,8 @@ class FinderRun:
             parts.append(f"stopped early: {self.stopped}")
         if self.skim.failed:
             parts.append(f"{len(self.skim.failed)} skim chunk(s) failed")
+        if self.skim.chunks == 0 and not self.skim.out_of_time and not self.stopped:
+            parts.append("no skim (enough crowd candidates)")
         if self.skim.out_of_time:
             parts.append(f"skim stopped for time after {self.skim.chunks} chunk(s)")
         return "; ".join(parts)
@@ -266,7 +268,11 @@ def find_moments(
     if stopped_tonight:
         run.stopped = stopped_tonight
         log.warning("crowd finder: Gemini is stopped for tonight: %s", stopped_tonight)
-    elif profile.watch.skim_max_candidates > 0 and client.app.gemini.skim_enabled:
+    elif (
+        profile.watch.skim_max_candidates > 0
+        and client.app.gemini.skim_enabled
+        and (client.app.gemini.skim_fallback_below == 0 or len(crowd) < client.app.gemini.skim_fallback_below)
+    ):  # fallback only: the crowd is the signal; the skim runs when it is too thin
         with costs.stage("skim"):
             run.skim = skim_vod(client, src=src, duration_s=duration_s, profile=profile, scratch=scratch, runner=runner,
                                 deadline=begin + SKIM_SHARE * budget)  # fmt: skip

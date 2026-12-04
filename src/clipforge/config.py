@@ -228,6 +228,9 @@ class GeminiConfig(_Strict):
     inline_max_mb: float = Field(default=18.0, gt=0, le=19.5)
     max_output_tokens: int = Field(default=4096, ge=512, le=32768)
     skim_enabled: bool = True
+    # Fallback only (2026-12-04): the blind whole-VOD skim runs only when the crowd (viewer clips + chat spikes) gives
+    # fewer than this many candidates, e.g. a VOD whose chat was not recorded. 0 = always skim.
+    skim_fallback_below: int = Field(default=5, ge=0, le=100)
     # Overload handling (2026-11-30, after the source-2 dry run hung for 30 h on a server Retry-After inside the SDK's
     # own retries). The SDK never retries; only GeminiClient does, within these limits. One stuck call never holds a
     # night: every call, every candidate and the watch stage have a hard limit.

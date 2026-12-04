@@ -136,7 +136,10 @@ def test_free_tier_in_the_skim_skips_the_watch_stage(
     tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
 ) -> None:
     sdk = FakeSDK([RateLimitError()], default=_answer)
-    client = _client(sdk, ledger, app_config)
+    always_skim = app_config.model_copy(
+        update={"gemini": app_config.gemini.model_copy(update={"skim_fallback_below": 0})}
+    )
+    client = _client(sdk, ledger, always_skim)
     runner, _ = fake_runner()
     result, run = find_moments(client=client, source_id=1, src=tmp_path / "v.mp4", duration_s=3000.0,
                                campaign=campaign_in(), profile=PROFILE, clips=_clips(5), scratch=tmp_path,
