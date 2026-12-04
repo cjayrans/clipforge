@@ -34,7 +34,13 @@ def _json(tmp_path: Path, **kw: Any) -> Path:
     return path
 
 
-OVERLAY = {"path": FAKE_OVERLAY_REL, "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.5, "full_duration": True}
+OVERLAY = {
+    "path": FAKE_OVERLAY_REL,
+    "anchor": "fixed",
+    "position": {"x_pct": 50, "y_pct": 31.5},
+    "scale": 0.5,
+    "full_duration": True,
+}
 
 
 def test_campaign_with_overlay_registers(session: Session, settings: Settings, root: Path) -> None:
@@ -63,7 +69,6 @@ def test_campaign_with_overlay_registers(session: Session, settings: Settings, r
     ("position", "what"),
     [
         ({"x_pct": 50, "y_pct": 66}, "captions"),
-        ({"x_pct": 50, "y_pct": 18}, "hook"),
         ({"x_pct": 50, "y_pct": 92}, "bottom"),
     ],
 )

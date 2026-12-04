@@ -154,7 +154,7 @@ def validate_campaign_setup(campaign: CampaignIn, settings: Settings) -> None:
         if campaign.layout == "stacked":
             # Only the stacked arrangement is ever used; the face is checked per clip at render time.
             try:
-                placement = campaign_overlay.load_placement(campaign.overlay, project_root())
+                placement = campaign_overlay.load_placement(campaign.overlay, project_root(), "stacked")
                 texts = campaign_overlay.place_texts(text, placement, styles, panel=layouts.facecam_panel())
             except campaign_overlay.OverlayPlacementError as exc:
                 raise RegistryError(f"overlay (stacked layout): {exc}") from exc
@@ -163,9 +163,12 @@ def validate_campaign_setup(campaign: CampaignIn, settings: Settings) -> None:
             # auto, crop and fit all fall back to the default arrangement, so it must work.
             try:
                 placement = campaign_overlay.resolve(campaign.overlay, project_root(), styles, text)
+                ad = campaign_overlay.place_texts(text, placement, styles).ad
+                if campaign.layout == "auto" and campaign.content_kind == "game":  # auto may pick stacked per clip
+                    stacked = campaign_overlay.load_placement(campaign.overlay, project_root(), "stacked")
+                    campaign_overlay.place_texts(text, stacked, styles, panel=layouts.facecam_panel())
             except campaign_overlay.OverlayPlacementError as exc:
                 raise RegistryError(f"overlay: {exc}") from exc
-            ad = campaign_overlay.place_ad_label(text, placement, styles)
         o = placement.opaque_rect
         console.print(
             f"overlay {campaign.overlay.path}: visible area x {o.x0}-{o.x1}, y {o.y0}-{o.y1} "

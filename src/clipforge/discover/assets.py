@@ -30,7 +30,7 @@ from clipforge.config import Style
 from clipforge.discover.docs import URL_RE
 from clipforge.render import campaign_overlay
 from clipforge.render import layout as layouts
-from clipforge.schemas import CampaignOverlay, LayoutName, OverlayPosition, SourceHost
+from clipforge.schemas import CampaignOverlay, LayoutName, SourceHost
 
 log = logging.getLogger(__name__)
 
@@ -38,9 +38,7 @@ IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 OVERLAY_WORDS = ("banner", "logo", "overlay", "watermark", "brand", "badge", "stream")
 ASSET_DIR = Path("campaigns") / "assets"
-SCALES = (0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3)
-X_PCTS = (50.0, 42.0)
-Y_PCTS = tuple(float(y) for y in range(8, 62, 2))
+TAG_SCALES = (0.4, 0.35, 0.3, 0.25, 0.2)
 
 
 class AssetError(RuntimeError):
@@ -222,26 +220,23 @@ def fetch_overlay(
 def find_spot(
     rel_path: str, root: Path, styles: Sequence[Style], ad_text: str, layout: LayoutName
 ) -> tuple[CampaignOverlay | None, str]:
-    """The biggest legal placement of the overlay for `layout` (stacked: also clear of the facecam panel), by the
-    render's own checks. (overlay, "") or (None, why)."""
+    """The overlay as a streamer tag (anchor "tag": top-left of the gameplay, never centred over the action), at
+    the biggest scale up to `campaign_overlay.TAG_MAX_SCALE` that the render's own checks accept for `layout`
+    (auto: both the stacked and the default arrangement). (overlay, "") or (None, why)."""
     panel = layouts.facecam_panel()
     last = ""
-    for scale in SCALES:
-        for x in X_PCTS:
-            for y in Y_PCTS:
-                cfg = CampaignOverlay(path=rel_path, position=OverlayPosition(x_pct=x, y_pct=y), scale=scale)
-                try:
-                    placement = campaign_overlay.load_placement(cfg, root)
-                    if layout == "stacked":
-                        if placement.opaque_rect.intersects(panel):
-                            continue
-                        campaign_overlay.place_texts(ad_text, placement, styles, panel=panel)
-                    else:
-                        campaign_overlay.resolve(cfg, root, styles, ad_text)
-                except campaign_overlay.OverlayPlacementError as exc:
-                    last = str(exc)
-                    if "not found" in last or "alpha" in last or "PNG" in last or "transparent" in last:
-                        return None, last
-                    continue
-                return cfg, ""
+    for scale in TAG_SCALES:
+        cfg = CampaignOverlay(path=rel_path, anchor="tag", scale=scale)
+        try:
+            if layout in ("auto", "crop", "fit"):
+                campaign_overlay.resolve(cfg, root, styles, ad_text)
+            if layout in ("auto", "stacked"):
+                placed = campaign_overlay.load_placement(cfg, root, "stacked")
+                campaign_overlay.place_texts(ad_text, placed, styles, panel=panel)
+        except campaign_overlay.OverlayPlacementError as exc:
+            last = str(exc)
+            if "not found" in last or "alpha" in last or "PNG" in last or "transparent" in last:
+                return None, last
+            continue
+        return cfg, ""
     return None, f"no place on the 1080x1920 frame where the image misses captions, hook and UI ({last[:200]})"

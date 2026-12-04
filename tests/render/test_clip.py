@@ -109,7 +109,7 @@ def test_render_candidate_manifest(tmp_path: Path, app_config: AppConfig) -> Non
     assert (m.width, m.height, m.fps) == (1080, 1920, 30.0)
     assert m.duration_s == 30.02
     assert (m.has_ad_label, m.ad_label_start_s, m.ad_label_end_s) == (True, 0.0, 3.0)
-    assert (m.ad_label_layout, m.ad_label_box) == (3, True)
+    assert (m.ad_label_layout, m.ad_label_box) == (4, True)
     assert m.hook_rect is not None
     assert m.caption_rect is not None
     assert m.ad_label_rect is not None

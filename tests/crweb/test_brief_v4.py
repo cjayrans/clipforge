@@ -183,7 +183,7 @@ def test_the_full_brief_with_its_doc_and_assets_leaves_only_the_operator_rules(
     from clipforge.ingest import registry
     from clipforge.render import campaign_overlay
 
-    placed = campaign_overlay.load_placement(overlay, registry.project_root())
+    placed = campaign_overlay.load_placement(overlay, registry.project_root(), "stacked")
     assert not placed.opaque_rect.intersects(layouts.facecam_panel())
 
 

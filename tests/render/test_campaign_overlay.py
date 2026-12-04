@@ -25,7 +25,12 @@ from tests.support.overlay_png import FAKE_OVERLAY_REL, write_overlay_png
 
 
 def overlay_cfg(**kw: Any) -> CampaignOverlay:
-    data: dict[str, Any] = {"path": FAKE_OVERLAY_REL, "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.5}
+    data: dict[str, Any] = {
+        "path": FAKE_OVERLAY_REL,
+        "anchor": "fixed",
+        "position": {"x_pct": 50, "y_pct": 31.5},
+        "scale": 0.5,
+    }
     data.update(kw)
     return CampaignOverlay.model_validate(data)
 
@@ -114,9 +119,9 @@ def _fake_placement(opaque: Rect) -> co.OverlayPlacement:
 
 def test_ad_label_default_left_under_the_hook(app_config: AppConfig) -> None:
     ad = co.place_ad_label("Ad", None, app_config.styles.values())
-    assert (ad.alignment, ad.x, ad.y) == (7, 48, 548)
+    assert (ad.alignment, ad.x) == (8, 540)  # 2026-12-04: centred right above the hook
     hook = co.hook_band(app_config.styles.values())
-    assert ad.rect.y0 >= hook.y1 + co.MARGIN_PX  # under the hook's worst case (3 lines, largest preset)
+    assert ad.rect.y1 + co.MARGIN_PX <= hook.y0  # above the hook's worst case (3 lines, largest preset)
     assert ad.rect.y0 >= co.UI_TOP_PX  # below TikTok's top 150 px
     assert ad.rect.y1 <= co.caption_band(app_config.styles.values()).y0 - co.MARGIN_PX
     assert co.ad_label_problems(ad.rect, app_config.styles.values(), None) == []
@@ -124,21 +129,21 @@ def test_ad_label_default_left_under_the_hook(app_config: AppConfig) -> None:
 
 def test_ad_label_stays_put_when_overlay_is_clear(root: Path, app_config: AppConfig) -> None:
     ad = co.place_ad_label("Ad", placement(root), app_config.styles.values())
-    assert (ad.alignment, ad.x, ad.y) == (7, 48, 548)
+    assert (ad.alignment, ad.x) == (8, 540)
     assert not ad.rect.intersects(placement(root).opaque_rect)
 
 
 def test_ad_label_moves_under_an_overlay_in_its_spot(app_config: AppConfig) -> None:
-    covering = Rect(x0=0, y0=520, x1=400, y1=640)
+    covering = Rect(x0=0, y0=150, x1=1080, y1=300)  # the spot above the hook and the top-right corner
     ad = co.place_ad_label("Ad", _fake_placement(covering), app_config.styles.values())
-    assert (ad.alignment, ad.x) == (7, 48)
-    assert ad.y == 640 + co.MARGIN_PX + 12
+    assert (ad.alignment, ad.x) == (7, 48)  # back to the left edge under the hook
     assert not ad.rect.intersects(covering)
+    assert co.ad_label_problems(ad.rect, app_config.styles.values(), _fake_placement(covering)) == []
 
 
 def test_ad_label_refused_when_no_spot_is_clear(app_config: AppConfig) -> None:
     with pytest.raises(co.OverlayPlacementError, match="no clear place for the 'Ad' label"):
-        co.place_ad_label("Ad", _fake_placement(Rect(x0=0, y0=500, x1=400, y1=1200)), app_config.styles.values())
+        co.place_ad_label("Ad", _fake_placement(Rect(x0=0, y0=150, x1=1080, y1=1500)), app_config.styles.values())
 
 
 def test_ad_label_follows_a_bigger_hook_style(app_config: AppConfig) -> None:

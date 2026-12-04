@@ -78,7 +78,9 @@ UI_BOTTOM_PCT = 20.0
 # layout, the streamer's face, and those must keep clear of each other (`layout_geometry_problems`). Older manifests
 # (layout 1: label at the top-left corner, before 2026-11-25) keep only the timing checks, so clips already reviewed or
 # approved are not re-judged by rules they were not rendered under.
-AD_LABEL_LAYOUT = 3
+# Layout 4 (2026-12-04): same checks as 3; the label sits right above the hook first, a campaign overlay is placed as a
+# small top-left tag, the hook is smaller.
+AD_LABEL_LAYOUT = 4
 AD_LABEL_PLACEMENT_FROM = 2
 LAYOUT_GEOMETRY_FROM = 3
 
