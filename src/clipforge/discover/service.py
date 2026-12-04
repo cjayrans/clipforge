@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -27,9 +27,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from clipforge.config import Settings
 from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
-from clipforge.discover import gaps
+from clipforge.discover import gaps, recheck
 from clipforge.discover.directory import Detail, DirectoryClient, DirectoryError, Listing, parse_detail, parse_directory
+from clipforge.discover.docs import Doc, Renderer, append_docs, doc_links, headless_text, read_docs
 from clipforge.discover.filter import best_rate, screen_detail, screen_listing
+from clipforge.discover.recheck import Rechecker
 from clipforge.discover.rules import Extraction, RulesError, extract_rules
 from clipforge.discover.verdict import JudgeContext, blocking_before_join, judge_all
 from clipforge.rank.claude_client import ClaudeClient
@@ -64,6 +66,7 @@ class DiscoveryReport:
     listings: int = 0
     items: list[Checked] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    rechecks: list[str] = field(default_factory=list)  # paused campaigns re-checked after a capability release
 
     def by(self, *decisions: str) -> list[Checked]:
         return [c for c in self.items if c.decision in decisions]
@@ -75,6 +78,7 @@ class DiscoveryReport:
             f"{len(self.by('skipped'))} skipped for rules, "
             f"{len(joined)} {'would be joined' if self.dry_run else 'to join'}"
             + (f"; {len(self.errors)} error(s)" if self.errors else "")
+            + ("".join(f"\nRe-checked: {r}" for r in self.rechecks))
         )
 
     def markdown(self) -> str:
@@ -128,7 +132,16 @@ def is_hidden_notice(text: str) -> bool:
     return bool(HIDDEN_NOTICE_RE.search(text))
 
 
-def judge_context(settings: Settings, detail: Detail) -> JudgeContext:
+def judge_context(
+    settings: Settings,
+    detail: Detail,
+    *,
+    page_text: str | None = None,
+    docs: Sequence[Doc] = (),
+    confirmed: frozenset[str] = frozenset(),
+    overlay_ok: bool | None = None,
+    overlay_problem: str = "",
+) -> JudgeContext:
     app = settings.app
     acct = app.account_sets[app.discovery.account_set or next(iter(app.account_sets))]
     lo, hi = 12.0, 45.0
@@ -140,7 +153,12 @@ def judge_context(settings: Settings, detail: Detail) -> JudgeContext:
             pass
     per_evening = max(len(app.slots.weekdays), len(app.slots.saturday), len(app.slots.sunday))
     return JudgeContext(
-        page_text=detail.page_text,
+        page_text=page_text if page_text is not None else detail.page_text,
+        docs_read=frozenset(d.key for d in docs if d.ok),
+        docs_failed=tuple(f"{d.url}: {d.error}" for d in docs if not d.ok),
+        confirmed=confirmed,
+        overlay_ok=overlay_ok,
+        overlay_problem=overlay_problem,
         our_platforms=list(acct.platforms),
         facts=acct.facts,
         min_clip_s=lo,
@@ -186,11 +204,15 @@ def run_discovery(
     claude: ClaudeClient | None = None,
     joiner: Joiner | None = None,
     now: datetime | None = None,
+    doc_render: Renderer | None = headless_text,
+    rechecker: Rechecker | None = None,
 ) -> DiscoveryReport:
     app = settings.app
     cfg = app.discovery
     now = now or utcnow()
     report = DiscoveryReport(started_at=now, dry_run=dry_run)
+    if not dry_run and rechecker is not None:
+        report.rechecks = recheck.nightly(factory, rechecker)
     if not cfg.directory_urls:
         report.errors.append("discovery.directory_urls is empty")
         return report
@@ -245,15 +267,17 @@ def run_discovery(
             report.items.append(Checked(lst, "skipped", ["unchanged since the last check: " + prior.reason[:200]]))
             continue
         checks += 1
+        docs = read_docs(doc_links(detail.page_text + "\n" + " ".join(detail.links)), render=doc_render)
+        page = append_docs(detail.page_text, docs)
         try:
             claude = claude or ClaudeClient.from_settings(settings, factory)
-            extraction = extract_rules(claude, page_for_model(detail), model=cfg.rules_model)
+            extraction = extract_rules(claude, page, model=cfg.rules_model)
         except RulesError as exc:
             report.errors.append(f"{lst.url}: {exc}"[:300])
             report.items.append(Checked(lst, "error", [str(exc)[:200]]))
             continue
         visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
-        rules = judge_all(visible, judge_context(settings, detail))
+        rules = judge_all(visible, judge_context(settings, detail, page_text=page, docs=docs))
         rate = best_rate(detail, ours)
         reasons = screen_detail(detail, cfg, ours, extraction.kind).reasons
         hard, deferred = blocking_before_join(rules)

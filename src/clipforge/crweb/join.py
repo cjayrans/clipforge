@@ -6,33 +6,58 @@ unclear registers the campaign PAUSED (nothing is clipped for it), logs the gap 
 operator; otherwise the campaign JSON is generated and registered ACTIVE (invariant 16).
 
 `apply_brief` is the same check for a brief the operator pastes in Telegram (`/brief <id>`): the manual path for
-Whop-hosted campaigns, and whenever browser automation is off.
+Whop-hosted campaigns, and whenever browser automation is off. It also reads the documents the brief links to
+(`discover/docs.py`), fetches and places a required overlay image (`discover/assets.py`) and applies the operator's
+confirmations (`discover/confirm.py`). Rules only the operator can satisfy never raise a paused alert: the bot sends
+one Confirm message instead.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
+import httpx
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from clipforge import compliance
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
 from clipforge.crweb import pace
-from clipforge.crweb.browser import Browser, StopAutomation
-from clipforge.db import DiscoveredCampaignRow, session_scope, utcnow
-from clipforge.discover import campaign_gen, gaps
+from clipforge.crweb.browser import Browser, CRSession, Selectors, StopAutomation
+from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
+from clipforge.discover import assets, campaign_gen, confirm, gaps, recheck
+from clipforge.discover.capabilities import CATALOGUE_VERSION
 from clipforge.discover.directory import Detail, DirectoryClient, Listing, parse_detail
+from clipforge.discover.docs import Renderer, append_docs, doc_links, headless_text, read_docs
 from clipforge.discover.filter import best_rate
 from clipforge.discover.rules import Extraction, RulesError, extract_rules
-from clipforge.discover.service import judge_context
-from clipforge.discover.verdict import blocking, judge_all
+from clipforge.discover.service import is_hidden_notice, judge_context
+from clipforge.discover.verdict import blocking, judge_all, needs_operator
 from clipforge.rank.claude_client import ClaudeClient
+from clipforge.render.assets import project_root
 from clipforge.review import alerts
-from clipforge.schemas import CampaignRule, CampaignStatus
+from clipforge.review.service import set_flag
+from clipforge.schemas import CampaignRule, CampaignStatus, slugify
 
 log = logging.getLogger(__name__)
+
+
+def brief_with_links(brief: str, links: Sequence[tuple[str, str]]) -> str:
+    """The brief text plus its links (reference materials: requirement doc, channel, assets folder)."""
+    if not links:
+        return brief
+    return brief + "\n\nLinks in the brief:\n" + "\n".join(f"- {t or 'link'}: {h}" for t, h in links)
+
+
+def _existing(session: Session, url: str) -> CampaignRow | None:
+    return session.scalars(
+        select(CampaignRow).where(or_(CampaignRow.url == url, CampaignRow.source_page_url == url))
+    ).first()
 
 
 def apply_brief(
@@ -45,31 +70,61 @@ def apply_brief(
     pre_join: list[CampaignRule] | None = None,
     channels_hint: list[str] | None = None,
     now: datetime | None = None,
+    allow_resume: bool = False,
+    doc_render: Renderer | None = headless_text,
+    http: httpx.Client | None = None,
+    asset_fetcher: assets.Fetcher | None = None,
+    root: Path | None = None,
 ) -> tuple[str, list[CampaignRule]]:
-    """Check the full brief, write and register the campaign. Returns (decision joined|paused, rules)."""
+    """Check the full brief (with the documents it links), write and register the campaign. Returns (decision
+    joined|paused, rules). `allow_resume`: a PAUSED campaign whose rules now all pass becomes ACTIVE again."""
     now = now or utcnow()
+    root = root or project_root()
     full = Detail(
         listing=detail.listing, status=detail.status, payouts=detail.payouts, content_types=detail.content_types,
         hidden_requirements=0, hidden_references=0, hidden_content_rules=0,
         visible_text=detail.visible_text + "\n\nBrief after joining:\n" + brief_text, links=detail.links,
     )  # fmt: skip
-    from clipforge.discover.service import page_for_model
-
-    extraction = extract_rules(claude, page_for_model(full), model=settings.app.discovery.rules_model)
-    from clipforge.discover.service import is_hidden_notice
-
-    rules = judge_all([r for r in extraction.rules if not is_hidden_notice(r.text)], judge_context(settings, full))
-    campaign = campaign_gen.build_campaign(
-        full, rules, settings=settings, channels_hint=channels_hint or extraction.channels, summary=extraction.summary
-    )
-    campaign_gen.write_campaign_json(campaign, settings.data_dir)
+    docs = read_docs(doc_links(full.page_text + "\n" + " ".join(detail.links)), http=http, render=doc_render)
+    page = append_docs(full.page_text, docs)
+    extraction = extract_rules(claude, page, model=settings.app.discovery.rules_model)
+    visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
     lst = detail.listing
+    overlay, overlay_ok, problem = None, None, ""
+    wants_overlay = [r for r in visible if r.capability == "overlay_image"]
+    if wants_overlay:
+        layout = "stacked" if any(r.capability == "show_streamer_face" for r in visible) else "auto"
+        links = assets.asset_links(page)
+        links += [str(u) for r in wants_overlay for u in r.params.get("urls") or [] if str(u) not in links]
+        rel, problem = assets.fetch_overlay(
+            links, slug=slugify(lst.title), root=root, rule_texts=[r.text for r in wants_overlay], fetcher=asset_fetcher
+        )
+        if rel is not None:
+            app = settings.app
+            overlay, problem = assets.find_spot(rel, root, list(app.styles.values()), app.render.ad_label_text, layout)
+        overlay_ok = overlay is not None
     with session_scope(factory) as s:
-        row, status, why = campaign_gen.register(s, settings, campaign, page_text=full.page_text)
+        old = _existing(s, lst.url)
+        confirmed = confirm.confirmed_keys(s, old.id if old is not None else None)
+    ctx = judge_context(
+        settings, full, page_text=page, docs=docs, confirmed=confirmed, overlay_ok=overlay_ok, overlay_problem=problem
+    )
+    rules = judge_all(visible, ctx)
+    campaign = campaign_gen.build_campaign(
+        full, rules, settings=settings, channels_hint=channels_hint or extraction.channels, summary=extraction.summary,
+        overlay=overlay,
+    )  # fmt: skip
+    with session_scope(factory) as s:
+        campaign = campaign_gen.distinct_name(s, campaign)
+    campaign_gen.save_checked(campaign, page, settings.data_dir)
+    with session_scope(factory) as s:
+        row, status, why = campaign_gen.register(s, settings, campaign, page_text=page, allow_resume=allow_resume)
+        set_flag(s, recheck.version_flag(row.id), str(CATALOGUE_VERSION))
         blocked = blocking(rules)
-        if blocked:
+        hard = [r for r in blocked if not needs_operator(r)]
+        if hard:
             gaps.log_gaps(
-                s, blocked, stage="post_join", campaign_name=lst.title, campaign_url=lst.url,
+                s, hard, stage="post_join", campaign_name=lst.title, campaign_url=lst.url,
                 rate_usd=best_rate(full, []), budget_remaining_usd=lst.budget_left_usd, campaign_id=row.id, now=now,
             )  # fmt: skip
         deferred = [p for p in pre_join or [] if p.deferred]
@@ -79,19 +134,25 @@ def apply_brief(
                 active=status is CampaignStatus.ACTIVE, rate_usd=best_rate(full, []),
                 budget_remaining_usd=lst.budget_left_usd, still_blocked=blocked, now=now,
             )  # fmt: skip
-        new = [r for r in blocked if pre_join is None or r.text not in {p.text for p in pre_join}]
-        if status is CampaignStatus.PAUSED:
-            shown = "; ".join(f"{r.verdict.value}: {r.text[:90]}" for r in (new or blocked)[:4]) or why[:300]
+        if status is CampaignStatus.PAUSED and (hard or not blocked):
+            shown = "; ".join(f"{r.verdict.value}: {r.text[:90]} ({r.why[:120]})" for r in hard[:4]) or why[:300]
             alerts.raise_alert(
                 s, alerts.CAMPAIGN_PAUSED, row.id,
                 f"Joined {lst.title} but it is PAUSED (nothing will be clipped): {shown}",
             )  # fmt: skip
+        # Only operator rules left: the bot sends one Confirm message (review/discovery.py) instead of an alert.
         d = s.query(DiscoveredCampaignRow).filter_by(url=lst.url).first()
         if d is not None:
             d.campaign_id = row.id
             d.decision = "joined" if status is CampaignStatus.ACTIVE else "paused"
             d.rules_json = [r.model_dump(mode="json") for r in rules]
     return ("joined" if status is CampaignStatus.ACTIVE else "paused"), rules
+
+
+def read_joined_brief(cr: CRSession, sel: Selectors) -> str:
+    """The brief of a joined campaign page with its links (read only)."""
+    brief = cr.text(sel.brief_container, "the campaign brief")
+    return brief_with_links(brief, cr.links(sel.brief_container))
 
 
 def join_campaign(
@@ -104,8 +165,10 @@ def join_campaign(
     browser: Browser,
     claude: ClaudeClient,
     now: datetime | None = None,
+    brief_kw: dict[str, Any] | None = None,
 ) -> str:
-    """Returns the discovery decision: joined, paused, deferred (pace or browser not usable: tomorrow), halted."""
+    """`brief_kw`: passed to `apply_brief` (tests: document renderer, HTTP client, asset fetcher, assets root).
+    Returns the discovery decision: joined, paused, deferred (pace or browser not usable: tomorrow), halted."""
     now = now or utcnow()
     url = detail.listing.url
     compliance.assert_automation_host(url)
@@ -130,7 +193,7 @@ def join_campaign(
                 if seen != sel.joined_marker:  # a confirm dialog came first
                     cr.click(sel.join_confirm, "the join confirm button")
                     cr.wait_any([sel.joined_marker], "the joined campaign page")
-            brief = cr.text(sel.brief_container, "the campaign brief")
+            brief = read_joined_brief(cr, sel)
     except StopAutomation as exc:
         with session_scope(factory) as s:
             pace.finish(s, action_id, "halted", str(exc))
@@ -139,8 +202,9 @@ def join_campaign(
         pace.finish(s, action_id, "ok", f"brief {len(brief)} chars")
     try:
         decision, _ = apply_brief(
-            settings, factory, detail, brief, claude=claude, pre_join=rules, channels_hint=extraction.channels, now=now
-        )
+            settings, factory, detail, brief, claude=claude, pre_join=rules, channels_hint=extraction.channels, now=now,
+            **(brief_kw or {}),
+        )  # fmt: skip
     except RulesError as exc:
         with session_scope(factory) as s:
             alerts.raise_alert(

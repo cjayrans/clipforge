@@ -1,7 +1,13 @@
 """Campaign JSON from a checked brief (finder-v3). Everything campaign-specific comes from the brief's verified rules
 and the page's structured data; nothing campaign-specific is in code. The JSON is written to
-`data/campaigns/<slug>.json` (`campaigns/` is mounted read-only in the containers) and registered: ACTIVE only when
-every rule is supported (`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
+`data/campaigns/<slug>.json` (`campaigns/` is mounted read-only in the containers; only `campaigns/assets/` is
+writable, for supplied overlay images) next to `<slug>.page.txt`, the text every rule quote was checked against (an
+operator confirmation re-checks the campaign from it). Registered ACTIVE only when every rule is supported
+(`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
+
+Rules that change the render: `show_streamer_face` sets `layout: stacked` (facecam on top; a clip without a facecam is
+never rendered another way), `overlay_image` sets `overlay` (found and placed by `discover/assets.py`),
+`creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the Gemini judge read them).
 """
 
 from __future__ import annotations
@@ -20,7 +26,16 @@ from clipforge.config import Settings
 from clipforge.db import CampaignRow
 from clipforge.discover.directory import Detail
 from clipforge.ingest import registry
-from clipforge.schemas import CampaignIn, CampaignRule, CampaignStatus, Marketplace, Platform, RuleVerdict, slugify
+from clipforge.schemas import (
+    CampaignIn,
+    CampaignOverlay,
+    CampaignRule,
+    CampaignStatus,
+    Marketplace,
+    Platform,
+    RuleVerdict,
+    slugify,
+)
 
 CAMPAIGNS_DIR = "campaigns"
 
@@ -36,6 +51,7 @@ def build_campaign(
     settings: Settings,
     channels_hint: Sequence[str] = (),
     summary: str = "",
+    overlay: CampaignOverlay | None = None,
 ) -> CampaignIn:
     app = settings.app
     lst = detail.listing
@@ -60,7 +76,9 @@ def build_campaign(
     lengths = _supported(rules, "clip_length")
     lo = max([r.params["min_s"] for r in lengths if r.params.get("min_s") is not None], default=None)
     hi = min([r.params["max_s"] for r in lengths if r.params.get("max_s") is not None], default=None)
-    style = " ".join(str(r.params.get("text", "")) for r in _supported(rules, "copy_style")).strip()
+    style = " ".join(
+        str(r.params.get("text", "")) for r in _supported(rules, "creative_quality") + _supported(rules, "copy_style")
+    ).strip()
     files = [u for r in _supported(rules, "supplied_files") for u in r.params.get("urls", [])]
     notes = [summary.strip()] if summary.strip() else []
     notes.append(f"Read automatically from {lst.url}; {len(rules)} rules, verdicts in `rules`.")
@@ -99,9 +117,35 @@ def build_campaign(
         "source_urls": files,
         "rules": [r.model_dump(mode="json") for r in rules],
         "source_page_url": lst.url,
-        "layout": "auto",
+        "layout": layout_for(rules),
     }
+    if overlay is not None and _supported(rules, "overlay_image"):
+        data["overlay"] = overlay.model_dump(mode="json")
     return CampaignIn.model_validate(data)
+
+
+def layout_for(rules: Sequence[CampaignRule]) -> str:
+    """`stacked` (facecam on top, never another layout) when a supported rule requires the streamer's face."""
+    return "stacked" if _supported(rules, "show_streamer_face") else "auto"
+
+
+def page_text_path(data_dir: Path, slug: str) -> Path:
+    return data_dir / CAMPAIGNS_DIR / f"{slug}.page.txt"
+
+
+def save_checked(campaign: CampaignIn, page_text: str, data_dir: Path) -> Path:
+    """The campaign JSON and the page text its rules were checked against."""
+    path = write_campaign_json(campaign, data_dir)
+    page_text_path(data_dir, campaign.slug).write_text(page_text, encoding="utf-8")
+    return path
+
+
+def load_checked(data_dir: Path, slug: str) -> tuple[CampaignIn, str] | None:
+    path = data_dir / CAMPAIGNS_DIR / f"{slug}.json"
+    text = page_text_path(data_dir, slug)
+    if not path.is_file() or not text.is_file():
+        return None
+    return CampaignIn.model_validate_json(path.read_text(encoding="utf-8")), text.read_text(encoding="utf-8")
 
 
 def write_campaign_json(campaign: CampaignIn, data_dir: Path) -> Path:
@@ -133,10 +177,12 @@ def distinct_name(session: Session, campaign: CampaignIn) -> CampaignIn:
 
 
 def register(
-    session: Session, settings: Settings, campaign: CampaignIn, *, page_text: str
+    session: Session, settings: Settings, campaign: CampaignIn, *, page_text: str, allow_resume: bool = False
 ) -> tuple[CampaignRow, CampaignStatus, str]:
     """Register (or update) the campaign: ACTIVE when invariant 16 holds, PAUSED otherwise. Returns
-    (row, status, why). An existing campaign's status is changed only to PAUSED, never back to ACTIVE here."""
+    (row, status, why). An existing campaign's status is changed to PAUSED when a rule fails; back to ACTIVE only
+    with `allow_resume` (a re-check after joining, or an operator confirmation) and only from PAUSED, when every rule
+    is supported and the setup validates (invariant 16)."""
     why = ""
     campaign = distinct_name(session, campaign)
     try:
@@ -148,6 +194,11 @@ def register(
     row, created = registry.upsert_campaign(session, campaign, status=status, actor="system")
     if not created and status is CampaignStatus.PAUSED and row.status is CampaignStatus.ACTIVE:
         registry.set_campaign_status(session, settings, row.id, CampaignStatus.PAUSED, actor="system", detail=why)
+    elif not created and allow_resume and status is CampaignStatus.ACTIVE and row.status is CampaignStatus.PAUSED:
+        registry.set_campaign_status(
+            session, settings, row.id, CampaignStatus.ACTIVE, actor="system",
+            detail="every rule supported after the re-check (invariant 16)",
+        )  # fmt: skip
     if row.status is CampaignStatus.ACTIVE:
         for url in campaign.source_urls:
             registry.add_source(session, settings, row.id, str(url))

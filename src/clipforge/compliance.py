@@ -772,6 +772,29 @@ def assert_automation_host(url: str) -> None:
         )
 
 
+# Invariant 14, documentation pages (operator approval 2026-12-04): a requirement document a campaign links to may be
+# read, read-only and signed out (plain HTTP, or a fresh headless browser with no cookies when the page needs
+# JavaScript). Never whop.com (its terms ban automated access), platforms, Vyro, chat invites, or Content Rewards
+# (whose pages only the paced browser reads).
+DOC_REFUSED_DOMAINS = (
+    *_REFUSED_DOMAINS, *_YOUTUBE_DOMAINS, *_KICK_DOMAINS, *_TWITCH_DOMAINS,
+    "whop.com", "snapchat.com", "discord.com", "discord.gg", "t.me", "telegram.me", "linktr.ee",
+)  # fmt: skip
+
+
+def is_readable_doc_url(url: str) -> bool:
+    """Invariant 14: True if `url` is an http(s) page the documentation reader may open."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    return parts.scheme.lower() in ("http", "https") and bool(host) and not _host_matches(host, DOC_REFUSED_DOMAINS)
+
+
+def assert_doc_url(url: str) -> None:
+    """Invariant 14: the documentation reader never opens a refused host (also checked for every redirect)."""
+    if not is_readable_doc_url(url):
+        raise ComplianceError(14, f"not a documentation page we may read: {urlsplit(url).netloc or url[:80]}")
+
+
 class PaceCounts(NamedTuple):
     joins_tonight: int
     joins_this_week: int

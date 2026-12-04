@@ -231,6 +231,21 @@ class CRSession:
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
 
+    def links(self, selector: str) -> list[tuple[str, str]]:
+        """(text, href) of every link inside `selector`: read only (no click). innerText drops hrefs, and a brief's
+        reference materials (requirement doc, the streamer's channel, the assets folder) are links."""
+        loc: Any = self.page.locator(f"{selector} a[href]")
+        try:
+            data = loc.evaluate_all("els => els.map(e => [(e.innerText || '').trim(), e.href])")
+        except Exception:  # noqa: BLE001 - no links readable: the brief text alone is checked
+            return []
+        out = []
+        for item in data or []:
+            text, href = (str(item[0]), str(item[1])) if len(item) == 2 else ("", "")
+            if href.startswith(("http://", "https://")) and (text, href) not in out:
+                out.append((text, href))
+        return out
+
     def wait_any(self, selectors: list[str], what: str, *, seconds: float = 20.0) -> str:
         """Wait (page time, no extra pause) until one of `selectors` is on the page; returns it. Otherwise the page is
         unexpected: StopAutomation."""

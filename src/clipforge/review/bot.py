@@ -38,7 +38,7 @@ from clipforge.db.migrate import upgrade
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, submission_for
 from clipforge.review import keyboards
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
-from clipforge.review.discovery import send_pending_join_buttons
+from clipforge.review.discovery import send_pending_confirmations, send_pending_join_buttons
 from clipforge.review.evening import arm_evening, mark_missed, mark_submitted, skip_from_button
 from clipforge.review.notify import Notifier, notifier_from_settings
 from clipforge.review.previews import send_pending_previews, send_pending_vod_proposals
@@ -308,6 +308,15 @@ async def _vod_dismiss(deps: BotDeps, parts: list[str], message_id: int | None) 
     return await _vod(deps, parts, message_id, add=False)
 
 
+async def _rules_confirm(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    from clipforge.discover.confirm import confirm_all
+
+    campaign_id = keyboards.int_part(parts)
+    with session_scope(deps.factory) as session:
+        text = confirm_all(session, deps.settings, campaign_id)
+    return Outcome("Confirmed", reply=text)
+
+
 ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.APPROVE: _approve,
     keyboards.REJECT: _reject_menu,
@@ -320,6 +329,7 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.MISSED: _missed,
     keyboards.VOD_ADD: _vod_add,
     keyboards.VOD_DISMISS: _vod_dismiss,
+    keyboards.RULES_CONFIRM: _rules_confirm,
 }
 
 
@@ -436,6 +446,7 @@ async def background_tick(deps: BotDeps, *, beat: bool) -> None:
         ("alerts", lambda: deliver_pending_alerts(deps.factory, deps.notifier)),
         ("vod proposals", lambda: send_pending_vod_proposals(deps.factory, deps.notifier)),
         ("join buttons", lambda: send_pending_join_buttons(deps.factory, deps.notifier)),
+        ("rule confirmations", lambda: send_pending_confirmations(deps.factory, deps.notifier)),
     ):
         try:
             await step()

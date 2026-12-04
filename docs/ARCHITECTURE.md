@@ -337,6 +337,17 @@ expires. A run that produces no clips sends an alert saying why.
 - `discover/rules.py` (Sonnet structured output, prompt `rules_extract`) -> `discover/verdict.py` (pure, code
   decides) using `discover/capabilities.py`; `campaign_gen.py` writes `data/campaigns/<slug>.json` and registers
   through `compliance.assert_rules_all_supported` (ACTIVE) or PAUSED; `gaps.py` -> `rule_gaps`.
+- 2026-12-04 (`CATALOGUE_VERSION` 2): `discover/docs.py` reads the requirement documents a page or brief links to
+  (Google export, plain GET, signed-out headless render for JS pages; invariant 14) and appends them to the checked
+  text; `discover/assets.py` downloads a supplied overlay image (Drive folder/file, Dropbox, direct) to
+  `campaigns/assets/<slug>/overlay.png` (the only writable part of `campaigns/`) and finds a legal spot with the
+  render's own checks; `show_streamer_face` -> `layout: stacked`; `creative_quality` -> `copy_style_notes`.
+  Operator-kind rules (join a community, bio links, analytics on request, an account fact without a number, "no AI
+  tools") are UNCLEAR until confirmed: never blocking a join, never a paused alert; the bot sends one Confirm
+  message (`discover/confirm.py`, flags `rule_ok:<campaign>:<rule key>`) and the campaign resumes only if every rule
+  then holds. `discover/recheck.py`: `cf discover recheck <id>` and a nightly re-check (max 2) of PAUSED
+  contentrewards.com campaigns checked with an older catalogue (paced read, pace kind `read`, no join click).
+  The checked text is saved next to the campaign JSON (`data/campaigns/<slug>.page.txt`).
 - `crweb/browser.py` (Playwright persistent context in `data/browser/cr-profile`, stop rules), `pace.py`
   (`cr_actions`), `join.py`, `submit.py`, `status.py`, `ops.py` (`cf cr login|inspect|resume`). Selectors in
   `config/crweb_selectors.yaml` (generic UI, `verified: false` until checked with `cf cr inspect`).

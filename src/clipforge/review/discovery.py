@@ -9,9 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from clipforge.db import DiscoveredCampaignRow, session_scope
+from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope
+from clipforge.discover import confirm
+from clipforge.discover.verdict import rule_key
+from clipforge.review import keyboards
 from clipforge.review.notify import Notifier, NotifyError
 from clipforge.review.service import get_flag, set_flag
+from clipforge.schemas import CampaignStatus
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +44,35 @@ def _deferred_note(row: DiscoveredCampaignRow) -> str:
 
 def join_keyboard(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("Open campaign", url=url)]])
+
+
+def confirm_flag(row: CampaignRow) -> str:
+    """One message per campaign and set of pending rules (a new rule after a re-check sends a new message)."""
+    keys = ",".join(sorted(rule_key(r.text)[:6] for r in confirm.pending(row)))
+    return f"confirm_sent:{row.id}:{keys}"[:200]
+
+
+async def send_pending_confirmations(factory: sessionmaker[Session], notifier: Notifier) -> int:
+    """For each PAUSED campaign whose only open rules wait for the operator: one message listing them, with a
+    Confirm button (`discover/confirm.py`)."""
+    with session_scope(factory) as session:
+        rows = session.scalars(select(CampaignRow).where(CampaignRow.status == CampaignStatus.PAUSED)).all()
+        todo = [
+            (r.id, confirm.message(r), r.source_page_url or r.url, confirm_flag(r))
+            for r in rows
+            if confirm.only_operator_left(r) and get_flag(session, confirm_flag(r)) is None
+        ]
+    sent = 0
+    for campaign_id, text, url, flag in todo:
+        try:
+            await notifier.send_text(text, keyboards.rules_confirm_keyboard(campaign_id, url))
+        except NotifyError as exc:
+            log.warning("confirm message for campaign %s not sent (%s); will retry", campaign_id, exc)
+            continue
+        with session_scope(factory) as session:
+            set_flag(session, flag, "sent")
+        sent += 1
+    return sent
 
 
 async def send_pending_join_buttons(factory: sessionmaker[Session], notifier: Notifier) -> int:
