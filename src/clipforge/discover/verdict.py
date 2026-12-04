@@ -350,7 +350,7 @@ def _operator_task(capability: str, text: str) -> str:
             "this campaign forbids AI clipping tools. clipforge uses AI to find moments and write hooks (you approve "
             "every clip). Confirm only if you accept that risk: " + text[:200]
         )
-    return "do this once yourself, then confirm: " + text[:240]
+    return "do it yourself once, or check that it is true for your account: " + text[:240]
 
 
 def judge_all(rules: Sequence[ExtractedRule], ctx: JudgeContext) -> list[CampaignRule]:
