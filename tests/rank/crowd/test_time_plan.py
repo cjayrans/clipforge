@@ -73,7 +73,8 @@ def test_skim_cuts_decode_keyframes_only_and_watch_cuts_do_not(
     _find(_client(ledger, app_config), tmp_path, runner)
     skims = [c for c in calls if "scale=-2:240,fps=1" in c]
     watches = [c for c in calls if c not in skims]
-    assert skims and watches
+    assert skims
+    assert watches
     for c in skims:
         assert c[c.index("-skip_frame") + 1] == "nokey"
         assert c.index("-skip_frame") < c.index("-i")
@@ -124,6 +125,7 @@ def test_a_stage_timeout_inside_watching_drops_the_candidate_and_keeps_the_other
 
     app = _serial(app_config)
     result, run = _find(_client(ledger, app), tmp_path, runner)
-    assert run.stopped and run.stopped.startswith("time:")
+    assert run.stopped
+    assert run.stopped.startswith("time:")
     assert len(result.candidates) == 1
     assert sum(1 for w in run.watched if (w.dropped or "").startswith(WATCH_TIMEOUT)) == 1
