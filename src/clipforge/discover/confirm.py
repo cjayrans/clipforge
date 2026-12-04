@@ -2,13 +2,17 @@
 (join the campaign's community, put links in the bio, send analytics when asked, an account fact we have no number
 for, accepting a "no AI tools" rule). Code never does or assumes them.
 
-A joined campaign whose only open rules are these stays PAUSED and the operator gets one Telegram message listing
-exactly what to do, with a Confirm button (`review/discovery.py`). Confirming stores one flag per rule
+A joined campaign whose only open rules are these stays PAUSED and the operator gets a Telegram message listing
+exactly what to do, with a Confirm button (`review/discovery.py`); a "no AI tools" rule always gets its own message
+and button (a decision about risk, never bundled). A button confirms only the rules of its own message. Confirming
+stores one flag per rule
 (`rule_ok:<campaign id>:<rule key>`, actor operator) and re-checks the campaign from its saved page text: it becomes
 ACTIVE only if every rule is now supported (invariant 16; `campaign_gen.register(allow_resume=True)`).
 """
 
 from __future__ import annotations
+
+import hashlib
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,7 +21,7 @@ from clipforge.config import Settings
 from clipforge.db import CampaignRow, record_event
 from clipforge.discover import campaign_gen
 from clipforge.discover.verdict import needs_operator, rule_key
-from clipforge.review.service import get_flag, set_flag
+from clipforge.review.service import set_flag
 from clipforge.schemas import CampaignRule, CampaignStatus, RuleVerdict
 
 
@@ -51,32 +55,54 @@ def only_operator_left(row: CampaignRow) -> bool:
     return row.status is CampaignStatus.PAUSED and bool(open_rules) and all(needs_operator(r) for r in open_rules)
 
 
-def message(row: CampaignRow) -> str:
+AI_CAPABILITY = "no_ai_editing"
+
+
+def group_id(rules: list[CampaignRule]) -> str:
+    return hashlib.sha256(",".join(sorted(rule_key(r.text) for r in rules)).encode()).hexdigest()[:8]
+
+
+def groups(row: CampaignRow) -> list[list[CampaignRule]]:
+    """The pending rules, as the operator decides them: every "no AI tools" rule on its own (a real decision about
+    risk, never bundled with "done" tasks), the one-time tasks together."""
+    todo = pending(row)
+    ai = [[r] for r in todo if r.capability == AI_CAPABILITY]
+    rest = [r for r in todo if r.capability != AI_CAPABILITY]
+    return ([rest] if rest else []) + ai
+
+
+def message(row: CampaignRow, group: list[CampaignRule]) -> str:
+    if group and group[0].capability == AI_CAPABILITY:
+        return (
+            f'DECISION NEEDED: {row.name}\nThis campaign forbids AI clipping tools: "{group[0].text[:200]}"\n'
+            "clipforge uses AI to find moments and write hooks (you approve every clip). If the campaign treats that "
+            'as an AI clipping tool, clips can be rejected or pay clawed back. Tap "I accept this risk" only if '
+            "you decide it is fine for this campaign; otherwise ignore this message and it stays paused."
+        )
     lines = [
         f"ALMOST READY: {row.name}",
-        "Joined and checked. Everything else is supported; these need you once (we never do them for you):",
+        "Joined and checked. These need you once (we never do them for you):",
     ]
-    for i, r in enumerate(pending(row), 1):
-        task = r.why.split(": ", 1)[-1]
-        lines.append(f"{i}. {task}")
-    lines.append("Do them, then tap Confirm: the campaign turns ACTIVE and its streams get clipped.")
+    for i, r in enumerate(group, 1):
+        lines.append(f"{i}. {r.why.split(': ', 1)[-1]}")
+    lines.append("Do them, then tap Confirm. The campaign turns ACTIVE once every rule is supported.")
     return "\n".join(lines)
 
 
-def confirm_all(session: Session, settings: Settings, campaign_id: int) -> str:
-    """The operator confirmed every pending rule of the campaign: store it and re-check (ACTIVE only if every rule
-    is then supported). Returns a one-line result."""
+def confirm_group(session: Session, settings: Settings, campaign_id: int, gid: str) -> str:
+    """The operator confirmed exactly the rules of one message (`gid`): store it and re-check the campaign (ACTIVE
+    only if every rule is then supported). An outdated button confirms nothing."""
     row = session.get(CampaignRow, campaign_id)
     if row is None:
         return f"No campaign {campaign_id}."
-    todo = pending(row)
-    if not todo:
-        return f"{row.name}: nothing waits for a confirmation ({row.status.value})."
-    for r in todo:
+    group = next((g for g in groups(row) if group_id(g) == gid), None)
+    if group is None:
+        return f"{row.name}: this button is outdated (the rules changed); use the newest message."
+    for r in group:
         set_flag(session, flag_key(campaign_id, rule_key(r.text)), "confirmed")
     record_event(
         session, "campaign", campaign_id, row.status.value, row.status.value, actor="operator",
-        detail=f"confirmed {len(todo)} rule(s): " + "; ".join(r.text[:60] for r in todo),
+        detail=f"confirmed {len(group)} rule(s): " + "; ".join(r.text[:60] for r in group),
     )  # fmt: skip
     return recheck_saved(session, settings, row)
 
@@ -101,7 +127,3 @@ def recheck_saved(session: Session, settings: Settings, row: CampaignRow) -> str
         return f"{new_row.name}: ACTIVE. All {len(rules)} rules supported; its streams will be clipped."
     left = [r for r in rules if r.verdict is not RuleVerdict.SUPPORTED]
     return f"{new_row.name}: still PAUSED: " + ("; ".join(f"{r.text[:70]} ({r.why[:80]})" for r in left) or why)[:400]
-
-
-def already_confirmed(session: Session, campaign_id: int, rule: CampaignRule) -> bool:
-    return get_flag(session, flag_key(campaign_id, rule_key(rule.text))) is not None

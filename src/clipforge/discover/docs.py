@@ -149,9 +149,15 @@ def read_doc(url: str, *, http: httpx.Client | None = None, render: Renderer | N
 def read_docs(
     urls: Iterable[str], *, http: httpx.Client | None = None, render: Renderer | None = None, limit: int = MAX_DOCS
 ) -> list[Doc]:
+    """The first `limit` links are read; the others are reported as not read (a rule pointing to "the doc" is then
+    unclear, never supported on a guess)."""
     out: list[Doc] = []
-    for url in list(urls)[:limit]:
-        doc = read_doc(url, http=http, render=render)
+    for i, url in enumerate(urls):
+        doc = (
+            read_doc(url, http=http, render=render)
+            if i < limit
+            else Doc(url, doc_key(url), error=f"not read: more than {limit} linked documents")
+        )
         if doc.error:
             log.warning("linked document %s not read: %s", url, doc.error)
         out.append(doc)
@@ -178,9 +184,9 @@ def headless_text(url: str) -> str:  # pragma: no cover - real browser
         try:
             ctx = browser.new_context(user_agent=USER_AGENT, java_script_enabled=True, accept_downloads=False)
 
-            def guard(route: object) -> None:
+            def guard(route: object) -> None:  # every request, not only navigations
                 req = route.request  # type: ignore[attr-defined]
-                if req.is_navigation_request() and not compliance.is_readable_doc_url(req.url):
+                if not compliance.is_readable_doc_url(req.url):
                     route.abort()  # type: ignore[attr-defined]
                 else:
                     route.continue_()  # type: ignore[attr-defined]

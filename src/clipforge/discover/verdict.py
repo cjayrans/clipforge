@@ -15,6 +15,7 @@ import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 
 from clipforge.compliance import quote_on_page
@@ -66,6 +67,7 @@ class JudgeContext:
     confirmed: frozenset[str] = frozenset()  # rule_key of operator rules the operator confirmed
     overlay_ok: bool | None = None  # None: not prepared (before joining); True: image found and placed
     overlay_problem: str = ""
+    today: date = field(default_factory=lambda: datetime.now(UTC).date())
 
 
 def rule_key(text: str) -> str:
@@ -98,7 +100,7 @@ GENERIC_WORDS = {"streamer", "streamers", "stream", "streams", "clip", "clips", 
 
 def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
     """The one Twitch channel linked on the page, when the rule names it: a name in the rule (4+ letters, possessive
-    and plural 's' dropped, not a generic word) starts the login, e.g. "Clip Bretts Content" and twitch.tv/brettlifts.
+    and plural 's' dropped, not a generic word) starts the login, e.g. "Clip Danas Content" and twitch.tv/danaplays.
     Anything else (no link, several links, a rule naming someone else) gives no channel."""
     linked = twitch_logins(page_text)
     if len(linked) != 1:
@@ -129,6 +131,19 @@ def _strs(v: Any) -> list[str]:
 
 def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _date(v: Any) -> date | None:
+    """An ISO date (YYYY-MM-DD) the model read from a 'from <date>' footage rule."""
+    if not isinstance(v, str):
+        return None
+    m = re.fullmatch(r"\s*(\d{4})-(\d{2})-(\d{2})\s*", v)
+    if m is None:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
 
 
 def _rule(r: ExtractedRule, verdict: RuleVerdict, why: str = "", params: dict[str, Any] | None = None) -> CampaignRule:
@@ -163,9 +178,10 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
     "copy_style": ("tone", "style", "caption", "funny", "humor", "humour", "meme", "vibe", "hook", "voice"),
     "creative_quality": ("creative", "viral", "quality", "basic", "low effort", "low-effort", "engaging",
                          "entertaining", "hook", "pacing", "trend", "optimi"),
-    "original_clips": ("original", "stolen", "steal", "recycle", "reupload", "re-upload", "fake reaction", "own"),
-    "no_platform_branding": ("logo", "ui", "branding", "watermark"),
-    "show_streamer_face": ("face", "facecam", "webcam", "cam"),
+    "original_clips": ("original", "stolen", "steal", "recycle", "reupload", "re-upload", "fake reaction",
+                       "make your own"),
+    "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
+    "show_streamer_face": ("face", "facecam", "webcam", "camera"),
 }  # fmt: skip
 STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
 
@@ -177,7 +193,8 @@ def _reads_like(capability: str, text: str) -> bool:
         return True
     if capability == "copy_style" and any(t in low for t in STYLE_TRAPS):
         return False
-    return any(w in low for w in words)
+    # Whole words or word starts only ("hd" never matches inside "shdw", "face" never inside "surface").
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w), low) for w in words)
 
 
 # Unclear rules whose missing detail is the kind the full brief shows after joining (code safety net next to the
@@ -252,6 +269,12 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, U, "footage on a platform we never download from (YouTube, Kick, socials)")
             return _rule(r, S, params={"urls": urls})
         case "recency_days":
+            since = _date(p.get("text"))
+            if since is not None:  # "from <date> to campaign end": never older than the date, at most 7 days
+                age = (ctx.today - since).days
+                if age < 1:
+                    return _rule(r, Q, f"footage allowed only from {since.isoformat()}, under a day ago")
+                return _rule(r, S, params={"days": min(7, age), "text": since.isoformat()})
             days = _num(p.get("days"))
             if days is None:
                 return _rule(r, Q, "no number of days given")

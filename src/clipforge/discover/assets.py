@@ -2,7 +2,10 @@
 (finder-v3, 2026-12-04). Generic for every campaign.
 
 1. Find image files among the links of the page, the brief and its linked documents: a Google Drive folder (files
-   listed by name), a Drive file, a Dropbox link or a direct image URL. Never platform hosts (invariant 1 lists).
+   listed by name), a Dropbox link or a direct URL whose name is an image (.png/.jpg/.jpeg/.webp). Never whop.com,
+   platforms, Vyro, Content Rewards or local addresses (`compliance.is_readable_doc_url`, checked for every
+   redirect too). Only image files, at most 20 MB, are ever downloaded: this is a campaign asset, never footage
+   (invariant 1).
 2. Pick the image whose name best matches the rule ("banner", "logo", ...), download it (at most 20 MB) and save it as
    an RGBA PNG at `campaigns/assets/<slug>/overlay.png` (git-ignored; writable mount in the worker).
 3. Find a legal spot with the render's own clearance checks (`render.campaign_overlay`): never over the captions, the
@@ -19,6 +22,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+
+import httpx
 
 from clipforge import compliance
 from clipforge.config import Style
@@ -70,29 +75,68 @@ class LiveFetcher:  # pragma: no cover - network (gdown / httpx); tests pass a f
         return out
 
     def download(self, f: RemoteFile, dest: Path) -> Path:
-        from clipforge.ingest.download import GDriveClient, dropbox_direct_url, http_download
+        from clipforge.ingest.download import GDriveClient, dropbox_direct_url
 
         if f.host is SourceHost.GDRIVE:
             path = GDriveClient().download(f.url, dest.parent / "dl")
+            if path.stat().st_size > MAX_IMAGE_BYTES:
+                path.unlink(missing_ok=True)
+                raise AssetError("image larger than 20 MB")
             path.replace(dest)
             return dest
         url = dropbox_direct_url(f.url) if f.host is SourceHost.DROPBOX else f.url
-        http_download(url, dest)
-        return dest
+        return download_image(url, dest)
+
+
+def _check_hop(response: httpx.Response) -> None:
+    compliance.assert_doc_url(str(response.url))
+    if response.has_redirect_location:
+        compliance.assert_doc_url(str(response.request.url.join(response.headers["location"])))
+
+
+def download_image(url: str, dest: Path, *, http: httpx.Client | None = None) -> Path:
+    """Stream one image (content-type image/*, at most 20 MB) to `dest`; every redirect is checked."""
+    compliance.assert_doc_url(url)
+    own = http is None
+    http = http or httpx.Client(timeout=30.0, follow_redirects=True, event_hooks={"response": [_check_hop]})
+    try:
+        with http.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                raise AssetError(f"HTTP {resp.status_code}")
+            ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            if not ctype.startswith("image/") and ctype != "application/octet-stream":
+                raise AssetError(f"not an image ({ctype or 'no content type'})")
+            size = 0
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "wb") as fh:
+                for chunk in resp.iter_bytes():
+                    size += len(chunk)
+                    if size > MAX_IMAGE_BYTES:
+                        raise AssetError("image larger than 20 MB")
+                    fh.write(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    finally:
+        if own:
+            http.close()
+    return dest
+
+
+def is_folder(url: str) -> bool:
+    low = url.lower()
+    return "drive.google.com/drive/folders" in low or "drive.google.com/drive/u/" in low
 
 
 def asset_links(text: str) -> list[str]:
-    """Links that can hold the image: Drive folders/files, Dropbox, direct image URLs (no platforms)."""
+    """Links that can hold the image: Drive folders, and Dropbox or direct links whose file name is an image. Never
+    whop.com, platforms, Vyro, Content Rewards or local addresses."""
     out: list[str] = []
     for m in URL_RE.finditer(text):
         url = m.group(0).rstrip(".,;:!")
-        if compliance.is_refused_platform_url(url) or url in out:
+        if not compliance.is_readable_doc_url(url) or url in out:
             continue
-        host = compliance.classify_source_host(url)
-        low = url.lower().split("?", 1)[0]
-        if host in (SourceHost.GDRIVE, SourceHost.DROPBOX) or low.endswith(IMAGE_EXT):
-            if "docs.google.com/" in url.lower():
-                continue  # a Google Doc is a document, not an asset
+        if is_folder(url) or url.lower().split("?", 1)[0].endswith(IMAGE_EXT):
             out.append(url)
     return out
 
@@ -108,14 +152,15 @@ def candidates(links: Iterable[str], fetcher: Fetcher, hints: Sequence[str]) -> 
     for url in links:
         low = url.lower()
         try:
-            if "drive.google.com/drive/folders" in low or "drive.google.com/drive/u/" in low:
+            if not compliance.is_readable_doc_url(url):
+                continue
+            if is_folder(url):
                 found += [f for f in fetcher.list_drive_folder(url) if f.name.lower().endswith(IMAGE_EXT)]
-            elif compliance.classify_source_host(url) is SourceHost.GDRIVE:
-                found.append(RemoteFile("", url, SourceHost.GDRIVE))
-            elif compliance.classify_source_host(url) is SourceHost.DROPBOX:
-                found.append(RemoteFile(Path(url.split("?", 1)[0]).name, url, SourceHost.DROPBOX))
-            elif low.split("?", 1)[0].endswith(IMAGE_EXT):
-                found.append(RemoteFile(Path(url.split("?", 1)[0]).name, url, SourceHost.DIRECT))
+            elif low.split("?", 1)[0].endswith(IMAGE_EXT):  # a single Drive file has no name: never taken
+                host = compliance.classify_source_host(url)
+                kind = SourceHost.DROPBOX if host is SourceHost.DROPBOX else SourceHost.DIRECT
+                if host is not SourceHost.GDRIVE:
+                    found.append(RemoteFile(Path(url.split("?", 1)[0]).name, url, kind))
         except AssetError as exc:
             log.warning("asset link %s: %s", url, exc)
     return sorted(found, key=lambda f: -_name_score(f.name, hints))

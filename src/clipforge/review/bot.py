@@ -309,11 +309,13 @@ async def _vod_dismiss(deps: BotDeps, parts: list[str], message_id: int | None) 
 
 
 async def _rules_confirm(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
-    from clipforge.discover.confirm import confirm_all
+    from clipforge.discover.confirm import confirm_group
 
     campaign_id = keyboards.int_part(parts)
+    if len(parts) < 2:
+        raise ValueError("no rule group")
     with session_scope(deps.factory) as session:
-        text = confirm_all(session, deps.settings, campaign_id)
+        text = confirm_group(session, deps.settings, campaign_id, parts[1])
     return Outcome("Confirmed", reply=text)
 
 

@@ -40,8 +40,9 @@ automated clipping pipeline can follow each one. Be complete and literal:
   - footage rules that allow several sources ("clip his Twitch streams and YouTube videos", "IRL from YouTube,
     gaming from Twitch") map to `twitch_vods` with the Twitch login (from a twitch.tv/<login> link if shown): we use
     the Twitch part only. A rule that allows ONLY YouTube/Kick footage maps to `other_platform_footage`;
-  - a start date for footage ("from 10/20/26 to campaign end", "only new streams from here on") maps to
-    `recency_days` with params.days 7 (we always clip recent streams).
+  - a start date for footage ("from 10/20/26 to campaign end") maps to `recency_days` with params.text = that date
+    as YYYY-MM-DD (code limits footage to the last 7 days and never before that date); "only new streams from here
+    on" without a date maps to `recency_days` with params.days 7.
 - `enhancement`: one line on what a clipping pipeline would need in order to support the rule (always fill it).
 - Payout numbers (rate per 1,000 views, minimum and maximum payout, budget) are not rules: leave them out.
 - Tips and examples are not rules: beginner advice (creating or warming up a new account, username or profile

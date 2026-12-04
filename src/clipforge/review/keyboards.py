@@ -100,10 +100,11 @@ def vod_keyboard(proposal_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[_btn("Add", VOD_ADD, proposal_id), _btn("Dismiss", VOD_DISMISS, proposal_id)]])
 
 
-def rules_confirm_keyboard(campaign_id: int, url: str) -> InlineKeyboardMarkup:
-    """Confirm stores the operator's confirmation of every listed rule and re-checks the campaign."""
+def rules_confirm_keyboard(campaign_id: int, group_id: str, url: str, *, risk: bool = False) -> InlineKeyboardMarkup:
+    """Confirm stores the operator's confirmation of exactly the rules of this message and re-checks the campaign."""
+    label = "I accept this risk" if risk else "Confirm: all done"
     return InlineKeyboardMarkup(
-        [[_btn("Confirm: all done", RULES_CONFIRM, campaign_id), InlineKeyboardButton("Open campaign", url=url)]]
+        [[_btn(label, RULES_CONFIRM, campaign_id, group_id), InlineKeyboardButton("Open campaign", url=url)]]
     )
 
 

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge import compliance
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
-from clipforge.db import CampaignRow, session_scope, utcnow
+from clipforge.db import CampaignRow, EventRow, session_scope, utcnow
 from clipforge.discover.capabilities import CATALOGUE_VERSION
 from clipforge.review.service import get_flag
 from clipforge.schemas import CampaignStatus
@@ -34,8 +34,19 @@ def version_flag(campaign_id: int) -> str:
     return f"rules_v:{campaign_id}"
 
 
+def paused_by_operator(session: Session, campaign_id: int) -> bool:
+    """The campaign's last move to PAUSED was the operator's (`cf campaign pause`): never resumed by automation."""
+    actor = session.scalars(
+        select(EventRow.actor)
+        .where(EventRow.entity == "campaign", EventRow.entity_id == campaign_id, EventRow.to_state == "paused")
+        .order_by(EventRow.id.desc())
+    ).first()
+    return actor == "operator"
+
+
 def due(session: Session) -> list[int]:
-    """PAUSED contentrewards.com campaigns whose rules were checked with an older catalogue (or never by code)."""
+    """PAUSED contentrewards.com campaigns whose rules were checked with an older catalogue (or never by code), not
+    paused by the operator."""
     rows = session.scalars(
         select(CampaignRow).where(CampaignRow.status == CampaignStatus.PAUSED).order_by(CampaignRow.id)
     ).all()
@@ -43,6 +54,8 @@ def due(session: Session) -> list[int]:
     for row in rows:
         url = row.source_page_url or row.url
         if compliance.hosted_on(url) != "contentrewards" or "/c/campaigns/" not in url:
+            continue
+        if paused_by_operator(session, row.id):
             continue
         if get_flag(session, version_flag(row.id)) != str(CATALOGUE_VERSION):
             out.append(row.id)
@@ -67,6 +80,8 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
         if row is None:
             return f"No campaign {campaign_id}."
         url, name = row.source_page_url or row.url, row.name
+        if row.status is CampaignStatus.PAUSED and paused_by_operator(s, campaign_id):
+            return f"{name}: you paused it yourself; resume it with `cf campaign resume {campaign_id}` first."
     compliance.assert_automation_host(url)
     reason = browser.usable()
     if reason is not None:

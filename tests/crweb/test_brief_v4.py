@@ -187,18 +187,28 @@ def test_the_full_brief_with_its_doc_and_assets_leaves_only_the_operator_rules(
     assert not placed.opaque_rect.intersects(layouts.facecam_panel())
 
 
-def test_the_confirm_message_then_the_button_makes_it_active(on: Settings, db: sessionmaker[Session]) -> None:
+def test_two_messages_the_ai_rule_alone_and_each_button_confirms_only_its_own_rules(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
     _join(on, db, Fetcher())
     notifier = FakeNotifier()
-    assert asyncio.run(send_pending_confirmations(db, notifier)) == 1
-    assert asyncio.run(send_pending_confirmations(db, notifier)) == 0  # once per set of pending rules
-    text = notifier.texts[0]
-    assert "Must be in here to be approved" in text
-    assert "AI clipping" in text
+    assert asyncio.run(send_pending_confirmations(db, notifier)) == 2
+    assert asyncio.run(send_pending_confirmations(db, notifier)) == 0  # once per group of pending rules
+    tasks, ai = notifier.sent
+    assert "Must be in here to be approved" in tasks.text
+    assert "AI" not in tasks.text
+    assert ai.text.startswith("DECISION NEEDED")
+    labels = [[b.text for b in row] for row in ai.keyboard.inline_keyboard]  # type: ignore[union-attr]
+    assert labels[0][0] == "I accept this risk"
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
-        result = confirm.confirm_all(s, on, row.id)
-    assert "ACTIVE" in result
+        groups = confirm.groups(row)
+        assert [len(g) for g in groups] == [1, 1]
+        task_gid, ai_gid = (confirm.group_id(g) for g in groups)
+        assert "still PAUSED" in confirm.confirm_group(s, on, row.id, task_gid)  # the AI decision is still open
+        assert "outdated" in confirm.confirm_group(s, on, row.id, task_gid)  # that button's rules are done
+        assert "outdated" in confirm.confirm_group(s, on, row.id, "deadbeef")
+        assert "ACTIVE" in confirm.confirm_group(s, on, row.id, ai_gid)
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
         assert row.status is CampaignStatus.ACTIVE
@@ -207,7 +217,7 @@ def test_the_confirm_message_then_the_button_makes_it_active(on: Settings, db: s
             e.actor
             for e in s.scalars(select(EventRow).where(EventRow.entity == "campaign", EventRow.entity_id == row.id))
         ]
-        assert "operator" in actors
+        assert actors.count("operator") == 2
 
 
 def test_a_rule_code_cannot_support_keeps_it_paused_even_after_confirming(
@@ -220,8 +230,8 @@ def test_a_rule_code_cannot_support_keeps_it_paused_even_after_confirming(
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
         assert not confirm.only_operator_left(row)
-        result = confirm.confirm_all(s, on, row.id)
-        assert "still PAUSED" in result
+        results = [confirm.confirm_group(s, on, row.id, confirm.group_id(g)) for g in confirm.groups(row)]
+        assert "still PAUSED" in results[-1]
         assert s.get(CampaignRow, row.id).status is CampaignStatus.PAUSED  # type: ignore[union-attr]
 
 

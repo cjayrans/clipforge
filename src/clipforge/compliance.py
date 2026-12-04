@@ -779,14 +779,35 @@ def assert_automation_host(url: str) -> None:
 DOC_REFUSED_DOMAINS = (
     *_REFUSED_DOMAINS, *_YOUTUBE_DOMAINS, *_KICK_DOMAINS, *_TWITCH_DOMAINS,
     "whop.com", "snapchat.com", "discord.com", "discord.gg", "t.me", "telegram.me", "linktr.ee",
+    # platform media CDNs (YouTube and Twitch images and video)
+    "ytimg.com", "ggpht.com", "googlevideo.com", "jtvnw.net", "ttvnw.net", "twitchcdn.net",
 )  # fmt: skip
 
 
+def _private_host(host: str) -> bool:
+    """localhost, or an IP literal that is loopback, private, link-local or reserved (page text is untrusted)."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+
 def is_readable_doc_url(url: str) -> bool:
-    """Invariant 14: True if `url` is an http(s) page the documentation reader may open."""
+    """Invariant 14: True if `url` is an http(s) page the documentation reader (or the campaign-asset fetcher) may
+    open: not a refused host, not a local or private address."""
     parts = urlsplit(url.strip())
     host = (parts.hostname or "").lower().rstrip(".")
-    return parts.scheme.lower() in ("http", "https") and bool(host) and not _host_matches(host, DOC_REFUSED_DOMAINS)
+    return (
+        parts.scheme.lower() in ("http", "https")
+        and bool(host)
+        and not _host_matches(host, DOC_REFUSED_DOMAINS)
+        and not _private_host(host)
+    )
 
 
 def assert_doc_url(url: str) -> None:
