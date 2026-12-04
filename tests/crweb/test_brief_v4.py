@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge.config import Settings
 from clipforge.crweb.browser import Browser
 from clipforge.crweb.join import join_campaign
-from clipforge.db import CampaignRow, EventRow, RuleGapRow, make_session_factory, session_scope
+from clipforge.db import CampaignRow, RuleGapRow, make_session_factory, session_scope
 from clipforge.discover import confirm
 from clipforge.discover.assets import RemoteFile
 from clipforge.discover.directory import parse_detail, parse_directory
@@ -76,12 +76,12 @@ RULES = extraction(
         {"text": "use the provided banner in every video", "category": "required_overlay", "capability": "overlay_image", "params": {"urls": [FOLDER]}},
         {"text": "Check Requirement Doc for all details!", "category": "other", "capability": "requirements_doc", "params": {"urls": [DOC]}},
         {"text": "You must tag @DanaPlays in all clips", "category": "caption_tags", "capability": "caption_text", "params": {"texts": ["@DanaPlays"]}},
-        {"text": "Must be in here to be approved", "category": "account_requirements", "capability": "operator_action"},
         {"text": "Do not use AI clipping platforms such as Opus or Vizard.", "category": "other", "capability": "no_ai_editing"},
         {"text": "Videos must be original and not stolen from other clippers", "category": "banned_content", "capability": "original_clips"},
     ],
     channels=[],
 )  # fmt: skip
+MANUAL = {"text": "Must be in here to be approved", "category": "account_requirements", "capability": "operator_action"}
 
 
 class Fetcher:
@@ -145,34 +145,24 @@ def _join(
     return decision, page
 
 
-def test_the_full_brief_with_its_doc_and_assets_leaves_only_the_operator_rules(
-    on: Settings, db: sessionmaker[Session]
-) -> None:
+def test_the_full_brief_with_its_doc_and_assets_is_fully_supported(on: Settings, db: sessionmaker[Session]) -> None:
     fetcher = Fetcher()
     decision, page = _join(on, db, fetcher)
-    assert decision == "paused"
+    assert decision == "joined"
     assert ("read_links", "main a[href]") in page.actions
     assert fetcher.listed == [FOLDER]
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
         rules = confirm.campaign_rules(row)
         by_cap = {r.capability: r for r in rules}
-        assert {r.capability for r in rules if r.verdict is not RuleVerdict.SUPPORTED} == {
-            "operator_action",
-            "no_ai_editing",
-        }
-        assert all(needs_operator(r) for r in rules if r.verdict is not RuleVerdict.SUPPORTED)
+        assert all(r.verdict is RuleVerdict.SUPPORTED for r in rules), [r.why for r in rules]
         assert by_cap["twitch_vods"].params["channels"] == ["danaplays"]
-        assert by_cap["requirements_doc"].verdict is RuleVerdict.SUPPORTED
-        assert "AI" in by_cap["no_ai_editing"].why
-        assert row.status is CampaignStatus.PAUSED
-        assert confirm.only_operator_left(row)
+        assert by_cap["no_ai_editing"].verdict is RuleVerdict.SUPPORTED  # Carson's decision, never asked
+        assert row.status is CampaignStatus.ACTIVE
         assert row.layout == "stacked"
         assert row.stream_channels == ["danaplays"]
         assert "@DanaPlays" in row.required_tags
         assert "creative viral content" in row.copy_style_notes
-        # no "PAUSED" alert and no gap for rules the operator confirms
-        assert s.scalars(select(EventRow).where(EventRow.to_state == "campaign_paused")).all() == []
         assert s.scalars(select(RuleGapRow)).all() == []
         slug = row.slug
     saved = json.loads((on.data_dir / "campaigns" / f"{slug}.json").read_text())
@@ -187,37 +177,18 @@ def test_the_full_brief_with_its_doc_and_assets_leaves_only_the_operator_rules(
     assert not placed.opaque_rect.intersects(layouts.facecam_panel())
 
 
-def test_two_messages_the_ai_rule_alone_and_each_button_confirms_only_its_own_rules(
-    on: Settings, db: sessionmaker[Session]
-) -> None:
-    _join(on, db, Fetcher())
+def test_a_manual_task_rule_pauses_the_campaign_and_never_asks_carson(on: Settings, db: sessionmaker[Session]) -> None:
+    decision, _ = _join(on, db, Fetcher(), extraction([*RULES["rules"], MANUAL], channels=[]))
+    assert decision == "paused"
     notifier = FakeNotifier()
-    assert asyncio.run(send_pending_confirmations(db, notifier)) == 2
-    assert asyncio.run(send_pending_confirmations(db, notifier)) == 0  # once per group of pending rules
-    tasks, ai = notifier.sent
-    assert "Must be in here to be approved" in tasks.text
-    assert "AI" not in tasks.text
-    assert ai.text.startswith("DECISION NEEDED")
-    labels = [[b.text for b in row] for row in ai.keyboard.inline_keyboard]  # type: ignore[union-attr]
-    assert labels[0][0] == "I accept this risk"
+    assert asyncio.run(send_pending_confirmations(db, notifier)) == 0  # Carson does no manual tasks
+    assert notifier.sent == []
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
-        groups = confirm.groups(row)
-        assert [len(g) for g in groups] == [1, 1]
-        task_gid, ai_gid = (confirm.group_id(g) for g in groups)
-        assert "still PAUSED" in confirm.confirm_group(s, on, row.id, task_gid)  # the AI decision is still open
-        assert "outdated" in confirm.confirm_group(s, on, row.id, task_gid)  # that button's rules are done
-        assert "outdated" in confirm.confirm_group(s, on, row.id, "deadbeef")
-        assert "ACTIVE" in confirm.confirm_group(s, on, row.id, ai_gid)
-    with session_scope(db) as s:
-        row = s.scalars(select(CampaignRow)).one()
-        assert row.status is CampaignStatus.ACTIVE
-        assert all(r.verdict is RuleVerdict.SUPPORTED for r in confirm.campaign_rules(row))
-        actors = [
-            e.actor
-            for e in s.scalars(select(EventRow).where(EventRow.entity == "campaign", EventRow.entity_id == row.id))
-        ]
-        assert actors.count("operator") == 2
+        manual = next(r for r in confirm.campaign_rules(row) if r.capability == "operator_action")
+        assert manual.verdict is RuleVerdict.UNSUPPORTED
+        assert not needs_operator(manual)
+        assert confirm.groups(row) == []
 
 
 def test_a_rule_code_cannot_support_keeps_it_paused_even_after_confirming(
@@ -230,8 +201,7 @@ def test_a_rule_code_cannot_support_keeps_it_paused_even_after_confirming(
     with session_scope(db) as s:
         row = s.scalars(select(CampaignRow)).one()
         assert not confirm.only_operator_left(row)
-        results = [confirm.confirm_group(s, on, row.id, confirm.group_id(g)) for g in confirm.groups(row)]
-        assert "still PAUSED" in results[-1]
+        assert confirm.groups(row) == []
         assert s.get(CampaignRow, row.id).status is CampaignStatus.PAUSED  # type: ignore[union-attr]
 
 

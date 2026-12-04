@@ -62,13 +62,12 @@ async def send_pending_confirmations(factory: sessionmaker[Session], notifier: N
             for group in confirm.groups(r):
                 gid = confirm.group_id(group)
                 if get_flag(session, confirm_flag(r.id, gid)) is None:
-                    ai = group[0].capability == confirm.AI_CAPABILITY
-                    todo.append((r.id, gid, ai, confirm.message(r, group), r.source_page_url or r.url))
+                    todo.append((r.id, gid, confirm.message(r, group), r.source_page_url or r.url))
     sent = 0
-    for campaign_id, gid, ai, text, url in todo:
+    for campaign_id, gid, text, url in todo:
         flag = confirm_flag(campaign_id, gid)
         try:
-            await notifier.send_text(text, keyboards.rules_confirm_keyboard(campaign_id, gid, url, risk=ai))
+            await notifier.send_text(text, keyboards.rules_confirm_keyboard(campaign_id, gid, url))
         except NotifyError as exc:
             log.warning("confirm message for campaign %s not sent (%s); will retry", campaign_id, exc)
             continue
