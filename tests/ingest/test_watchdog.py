@@ -79,7 +79,9 @@ def test_check_outside_and_inside_stages(clock: FakeClock) -> None:
 def test_ceilings_are_about_3x_the_first_full_vod_run() -> None:
     c = watchdog.CEILINGS
     assert c["download"] == 40 * 60  # 13.4 min measured
-    assert c["source"] == 90 * 60  # 27 min measured
+    assert c["rank"] == 75 * 60  # finder-v3 plans its time inside it (4 Dec 2026: 60 min was used up)
+    assert c["source"] == 120 * 60  # download + transcribe + the whole rank ceiling
+    assert c["source"] >= c["download"] / 3 + c["transcribe"] / 3 + c["rank"]
     assert watchdog.STALL_S == 600
 
 

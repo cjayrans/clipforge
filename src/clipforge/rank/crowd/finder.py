@@ -7,8 +7,10 @@ dropped. Overlapping picks (more than half of the shorter) keep the better one.
 
 Watching runs `gemini.watch_parallel` candidates at a time (each in a copy of the context, so cost rows keep their
 source and stage). Each candidate ends by `gemini.candidate_limit_s`, and the whole stage by
-`gemini.watch_stage_limit_s`: a candidate not started (or cut short) by then is dropped as `watch_timeout`, logged,
-and the run finishes with what it has. One stuck call never holds a night.
+`gemini.watch_stage_limit_s` or the time left in the enclosing watchdog stage (less `COPY_RESERVE_S`), whichever
+comes first: a candidate not started (or cut short) by then is dropped as `watch_timeout`, logged, and the run
+finishes with what it has. The skim gets at most `SKIM_SHARE` of that time. One stuck call never holds a night, and
+the stage ceiling never kills a finder run that has picks.
 """
 
 from __future__ import annotations
@@ -41,6 +43,11 @@ from clipforge.rank.signals import sensitive_hits
 from clipforge.schemas import CampaignIn, Candidate, GateResult, MomentScore, Word
 
 MAX_OVERLAP = 0.5
+# Time plan inside the enclosing watchdog stage (rank, then source): the finder ends with what it has instead of being
+# killed at the ceiling (a kill threw away every watched candidate, 4 Dec 2026). COPY_RESERVE_S is left for the copy
+# stage and saving; the skim gets at most SKIM_SHARE of the rest, watching gets what remains.
+COPY_RESERVE_S = 300.0
+SKIM_SHARE = 0.35
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +93,8 @@ class FinderRun:
             parts.append(f"stopped early: {self.stopped}")
         if self.skim.failed:
             parts.append(f"{len(self.skim.failed)} skim chunk(s) failed")
+        if self.skim.out_of_time:
+            parts.append(f"skim stopped for time after {self.skim.chunks} chunk(s)")
         return "; ".join(parts)
 
 
@@ -167,11 +176,14 @@ def _watch_all(
     prompt: Prompt,
     scratch: Path | None,
     runner: Runner,
+    end: float | None = None,
 ) -> list[Watched]:
     """Watch every candidate, `gemini.watch_parallel` at a time, within the stage limit. A Gemini cap stops the
     candidates not yet started (`run.stopped`); spend caps and the watchdog stop everything and propagate."""
     g = client.app.gemini
     stage_end = client.clock() + g.watch_stage_limit_s
+    if end is not None:
+        stage_end = min(stage_end, end)
     stop = threading.Event()
 
     def one(cand: CrowdCandidate) -> Watched | None:
@@ -189,6 +201,10 @@ def _watch_all(
             stop.set()
             run.stopped = str(exc)
             return None
+        except watchdog.StageTimeout as exc:  # safety net: the time plan should end the stage before the ceiling
+            stop.set()
+            run.stopped = f"time: {exc}"
+            return Watched(candidate=cand, dropped=f"{WATCH_TIMEOUT}: {exc}")
         except BaseException:
             stop.set()
             raise
@@ -241,6 +257,10 @@ def find_moments(
     crowd = merge_crowd(clips, run.spikes, rules, duration_s=duration_s)
     run.stage_s["crowd"] = time.monotonic() - t0
 
+    begin = client.clock()
+    budget = max(0.0, watchdog.remaining()[0] - COPY_RESERVE_S)
+    finder_end = begin + budget
+
     t0 = time.monotonic()
     stopped_tonight = client.stopped_tonight()
     if stopped_tonight:
@@ -248,9 +268,12 @@ def find_moments(
         log.warning("crowd finder: Gemini is stopped for tonight: %s", stopped_tonight)
     elif profile.watch.skim_max_candidates > 0 and client.app.gemini.skim_enabled:
         with costs.stage("skim"):
-            run.skim = skim_vod(client, src=src, duration_s=duration_s, profile=profile, scratch=scratch, runner=runner)
+            run.skim = skim_vod(client, src=src, duration_s=duration_s, profile=profile, scratch=scratch, runner=runner,
+                                deadline=begin + SKIM_SHARE * budget)  # fmt: skip
         if run.skim.stopped:
             run.stopped = f"skim: {run.skim.stopped}"
+        elif run.skim.out_of_time:
+            log.warning("skim: time share used after %d chunk(s); the rest of the VOD is not skimmed", run.skim.chunks)
         crowd = add_skim(
             crowd, [(p.start_s, p.end_s, p.what) for p in run.skim.proposals], limit=profile.watch.skim_max_candidates
         )
@@ -271,7 +294,7 @@ def find_moments(
     else:
         with costs.stage("watch"):
             watched = _watch_all(client, crowd, run, src=src, duration_s=duration_s, campaign=campaign, profile=profile,
-                                 prompt=prompt, scratch=scratch, runner=runner)  # fmt: skip
+                                 prompt=prompt, scratch=scratch, runner=runner, end=finder_end)  # fmt: skip
     for w in watched:
         run.watched.append(w)
         if w.dropped and w.dropped.startswith(("gemini:", "media:", WATCH_TIMEOUT)):

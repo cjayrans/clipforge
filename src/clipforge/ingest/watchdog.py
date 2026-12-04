@@ -42,10 +42,12 @@ CEILINGS: dict[str, float] = {
     "download": 40 * 60.0,  # 13.4 min
     "transcribe": 15 * 60.0,  # 3.8 min
     # moments-v2 rank: signals 5.7 min + content pass, scoring and vision 4.4 min. finder-v3 (crowd_video) watches up
-    # to 60 windows (about 15 s each) plus a skim of the whole VOD (about 30 s per 20-min chunk): about 25 min.
-    "rank": 60 * 60.0,
+    # to 60 windows (about 15 s each) plus a skim of the whole VOD. 4 Dec 2026: a 3.71 h 1080p60 VOD used the whole
+    # 60 min (skim cuts decoded every frame: 3 min per 20-min chunk; keyframes-only now: 32 s). The finder plans its
+    # time inside this ceiling (rank/crowd/finder.COPY_RESERVE_S) and ends with its picks instead of being killed.
+    "rank": 75 * 60.0,
     "copy": 10 * 60.0,
-    "source": 90 * 60.0,  # whole source, 27 min
+    "source": 120 * 60.0,  # whole source: download 12 min + transcribe 3 min + rank up to 75 min
 }
 
 

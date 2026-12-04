@@ -50,10 +50,15 @@ def skim_chunks(duration_s: float, chunk_s: float, overlap_s: float) -> list[tup
     return out
 
 
-def cut_args(src: Path, start_s: float, end_s: float, out: Path, *, height: int, fps: float | None) -> list[str]:
+def cut_args(
+    src: Path, start_s: float, end_s: float, out: Path, *, height: int, fps: float | None, keyframes_only: bool = False
+) -> list[str]:
+    """`keyframes_only` (skim proxies): decode only keyframes (`-skip_frame nokey`; Twitch VODs have one every 2 s,
+    matching the skim's 0.5 fps). Measured 2026-12-04 on a 1080p60 VOD: a 20-min chunk in 32 s instead of 179 s."""
     vf = f"scale=-2:{height}" + (f",fps={fps:g}" if fps else "")
+    fast = ["-skip_frame", "nokey"] if keyframes_only else []
     return [
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *fast,
         "-ss", f"{start_s:.3f}", "-i", str(src), "-t", f"{max(0.1, end_s - start_s):.3f}",
         "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
         "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
@@ -72,10 +77,11 @@ def cut(
     fps: float | None = None,
     runner: Runner = watchdog.run_watched,
     timeout_s: float | None = None,
+    keyframes_only: bool = False,
 ) -> Path:
     """`timeout_s`: hard wall-clock limit for ffmpeg (killed past it, CutTimeout)."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    args = cut_args(src, start_s, end_s, out, height=height, fps=fps)
+    args = cut_args(src, start_s, end_s, out, height=height, fps=fps, keyframes_only=keyframes_only)
     try:
         code, _, err = runner(args) if timeout_s is None else runner(args, timeout_s=timeout_s)
     except watchdog.StepDeadline as exc:
