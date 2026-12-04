@@ -17,6 +17,7 @@ class Screen:
     elements: dict[str, str] = field(default_factory=dict)
     frames: list[str] = field(default_factory=list)
     clicks: dict[str, str] = field(default_factory=dict)  # selector -> name of the next screen
+    links: list[tuple[str, str]] = field(default_factory=list)  # (text, href) of the page's links
 
 
 class FakeLocator:
@@ -42,6 +43,10 @@ class FakeLocator:
 
     def inner_text(self, *, timeout: float | None = None) -> str:
         return self.page.screen.elements[self.selector]
+
+    def evaluate_all(self, script: str) -> list[list[str]]:
+        self.page.actions.append(("read_links", self.selector))
+        return [[t, h] for t, h in self.page.screen.links] if self.selector.endswith(" a[href]") else []
 
 
 class FakePage:

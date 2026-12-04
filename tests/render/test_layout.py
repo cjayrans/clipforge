@@ -29,7 +29,12 @@ GOOD = Presence(ratio=0.9, samples=60, face=FACE_IN_CROP, variation=20.0)
 
 def boeshi_like(**kw: Any) -> CampaignOverlay:
     """Same proportions and position as the first campaign that has an overlay (a wide channel banner at the seam)."""
-    data: dict[str, Any] = {"path": FAKE_OVERLAY_REL, "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.6}
+    data: dict[str, Any] = {
+        "path": FAKE_OVERLAY_REL,
+        "anchor": "fixed",
+        "position": {"x_pct": 50, "y_pct": 31.5},
+        "scale": 0.6,
+    }
     data.update(kw)
     return CampaignOverlay.model_validate(data)
 
@@ -104,19 +109,23 @@ def test_stacked_texts_with_a_banner_at_the_seam(at_root: Path, app_config: AppC
     assert not ov.opaque_rect.intersects(face)
 
 
-def test_label_moves_under_the_hook_when_the_face_is_in_the_corner(app_config: AppConfig) -> None:
+def test_label_and_hook_stay_clear_of_a_face_in_the_corner(app_config: AppConfig) -> None:
     styles = list(app_config.styles.values())
     face = lay.face_rect_out(PxBox(x=5, y=60, w=60, h=60), FACECAM)
     t = co.place_texts("Ad", None, styles, face=face, panel=lay.facecam_panel())
-    assert t.ad.rect.y0 > t.hook_rect.y1
     assert not t.ad.rect.intersects(face)
+    assert not t.hook_rect.intersects(face)
+    assert not t.ad.rect.intersects(t.hook_rect)
 
 
-def test_default_layout_texts_are_unchanged(app_config: AppConfig) -> None:
+def test_default_layout_puts_the_label_right_above_the_hook(app_config: AppConfig) -> None:
+    """2026-12-04: the "Ad" label sits centred right above the hook (where the eye is), under the top UI zone."""
     styles = list(app_config.styles.values())
     t = co.place_texts("Ad", None, styles)
     assert t.hook_cy == co.DEFAULT_HOOK_CY
-    assert (t.ad.x, t.ad.y) == (48, 548)
+    assert t.ad.alignment == 8
+    assert t.ad.x == 540
+    assert co.UI_TOP_PX < t.ad.rect.y0 < t.ad.rect.y1 < t.hook_rect.y0
     assert t.ad == co.place_ad_label("Ad", None, styles)
 
 
@@ -186,14 +195,16 @@ def test_stacked_is_skipped_when_the_banner_would_cover_the_face(
     assert "streamer's face" in m.layout_reason
 
 
-def test_stacked_is_skipped_when_the_label_has_no_room(tmp_path: Path, app_config: AppConfig, at_root: Path) -> None:
+def test_a_face_in_the_old_label_corner_keeps_stacked(tmp_path: Path, app_config: AppConfig, at_root: Path) -> None:
     fakes = Fakes()
     fakes.presence = Presence(
         ratio=0.9, samples=60, face=PxBox(x=5, y=60, w=60, h=60), variation=20.0
     )  # face in the label corner
     m = fakes.render(stacked_request(tmp_path, overlay=boeshi_like()), app_config)
-    assert m.layout == "crop"
-    assert "no clear place for the 'Ad' label" in m.layout_reason
+    assert m.layout == "stacked"  # 2026-12-04: the label finds a spot clear of a face in its old corner
+    assert m.face_rect is not None
+    assert m.ad_label_rect is not None
+    assert not m.ad_label_rect.intersects(m.face_rect)
 
 
 def test_forced_layouts_are_refused_when_they_cannot_be_used(tmp_path: Path, app_config: AppConfig) -> None:

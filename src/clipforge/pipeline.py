@@ -145,9 +145,10 @@ RENDER_RETRIES = 1  # one more try next night, then the candidate expires
 RERENDER_FLAG = "rerender:"  # + clip id; set while a New hook / Shorter re-render runs
 STRANDED_AFTER = timedelta(hours=1)  # a clip left RENDERED longer than this by a re-render is recovered
 CANDIDATE_TTL = timedelta(days=3)  # an unrendered candidate expires this long after ranking (moments-v2)
-# Phase A starts another source only while the night has used less than this much active time; with the 90 min
-# per-source ceiling (ingest/watchdog.CEILINGS) a night's ranking can never run for hours.
-NIGHT_RANK_BUDGET_S = 60 * 60.0
+# Phase A starts another source only while the night has used less than this much active time; with the 120 min
+# per-source ceiling (ingest/watchdog.CEILINGS) a night ends by about 05:30 (run at 01:00, first slot 20:10). 150 min
+# lets a second long VOD start after a first one that used its whole rank ceiling (4 Dec 2026: 60 min stranded it).
+NIGHT_RANK_BUDGET_S = 150 * 60.0
 RUBRIC_COLUMNS = ("hook", "arc", "arousal", "sendability", "clarity", "density")  # CandidateRow.score_<id>
 V1_COLUMNS = ("reaction", "event", "setup", "absurdity")  # weights_version gta6-streamer-v1
 
@@ -754,7 +755,12 @@ class Pipeline:
     def _watchdog_failed(self, source_id: int, exc: watchdog.WatchdogError) -> None:
         """A stage stalled or used its ceiling: the source fails with an alert (`cf source retry` to try again)."""
         reason = "stage_timeout" if isinstance(exc, watchdog.StageTimeout) else "stalled"
-        message = f"source {source_id} failed: {exc}. Check the footage, then `cf source retry {source_id}`."
+        hint = (
+            "The VOD took longer than the ceiling allows (not a footage problem)"
+            if isinstance(exc, watchdog.StageTimeout)
+            else "Check the footage"
+        )
+        message = f"source {source_id} failed: {exc}. {hint}, then `cf source retry {source_id}`."
         self._problem(message)
         with session_scope(self.factory) as s:
             src = s.get(SourceRow, source_id)

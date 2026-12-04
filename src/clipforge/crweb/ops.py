@@ -17,6 +17,7 @@ from clipforge.config import Settings
 from clipforge.crweb import browser as crb
 from clipforge.db import make_engine, make_session_factory
 from clipforge.discover.directory import Detail
+from clipforge.discover.recheck import Rechecker
 from clipforge.discover.rules import Extraction
 from clipforge.discover.service import Joiner
 from clipforge.schemas import CampaignRule
@@ -139,7 +140,7 @@ def inspect(settings: Settings, url: str, out: Path | None = None) -> Path:
             found = {
                 k: page.locator(v).count()
                 for k, v in vars(sel).items()
-                if isinstance(v, str) and k != "submissions_url"
+                if isinstance(v, str) and v and k != "submissions_url"
             }
             data = {
                 "url": page.url,
@@ -173,10 +174,10 @@ def discover_run(settings: Settings, dry_run: bool = True, out: Path | None = No
     engine = make_engine(settings.database_url)
     try:
         factory = make_session_factory(engine)
-        joiner = None
+        joiner = rechecker = None
         if not dry_run and settings.app.crweb.enabled:
-            joiner = make_joiner(settings, factory)
-        report = run_discovery(settings, factory, dry_run=dry_run, joiner=joiner)
+            joiner, rechecker = make_joiner(settings, factory), make_rechecker(settings, factory)
+        report = run_discovery(settings, factory, dry_run=dry_run, joiner=joiner, rechecker=rechecker)
     finally:
         engine.dispose()
     text = report.markdown()
@@ -198,3 +199,31 @@ def make_joiner(settings: Settings, factory: sessionmaker[Session]) -> Joiner:
         return join_campaign(settings, factory, detail, rules, extraction, browser=br, claude=claude)
 
     return joiner
+
+
+def make_rechecker(settings: Settings, factory: sessionmaker[Session]) -> Rechecker:
+    """Re-check a joined campaign: paced read of its page (no join click), the full brief checked again."""
+    from clipforge.discover.recheck import recheck_campaign
+    from clipforge.rank.claude_client import ClaudeClient
+
+    br = crb.Browser(settings, factory)
+    claude = ClaudeClient.from_settings(settings, factory)
+
+    def rechecker(campaign_id: int) -> str:
+        return recheck_campaign(settings, factory, campaign_id, browser=br, claude=claude)
+
+    return rechecker
+
+
+def discover_recheck(settings: Settings, campaign_id: int) -> str:
+    """`cf discover recheck <campaign id>`."""
+    from clipforge.db.migrate import upgrade
+
+    if not settings.app.crweb.enabled:
+        return "crweb.enabled is false in config: the browser may not read the joined page."
+    upgrade(settings.database_url)
+    engine = make_engine(settings.database_url)
+    try:
+        return make_rechecker(settings, make_session_factory(engine))(campaign_id)
+    finally:
+        engine.dispose()

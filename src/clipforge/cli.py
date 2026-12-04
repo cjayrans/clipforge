@@ -79,6 +79,7 @@ TARGETS: dict[str, Target] = {
     "campaign pause": Target("ingest.registry", "set_campaign_status", "feat/finder-v3"),
     "campaign resume": Target("ingest.registry", "set_campaign_status", "feat/finder-v3"),
     "discover run": Target("crweb.ops", "discover_run", "feat/finder-v3"),
+    "discover recheck": Target("crweb.ops", "discover_recheck", "fix/rules-and-long-vods"),
     "report gaps": Target("track.gaps_report", "report_gaps", "feat/finder-v3"),
     "cr login": Target("crweb.ops", "login", "feat/finder-v3"),
     "cr inspect": Target("crweb.ops", "inspect", "feat/finder-v3"),
@@ -448,6 +449,13 @@ def discover_run(
     """Read the public directory, check every visible rule of matching campaigns, and say what would be joined.
     `--live` also records the results, logs rule gaps and joins (paced, contentrewards.com only, when enabled)."""
     typer.echo(_delegate(ctx, "discover run", dry_run, out, with_session=False))
+
+
+@discover_app.command("recheck")
+def discover_recheck(ctx: typer.Context, campaign_id: int) -> None:
+    """Re-check a joined Content Rewards campaign: read its page again (paced, read only, no join click), check every
+    rule of the full brief and its linked documents, and resume it if every rule is now supported."""
+    typer.echo(_delegate(ctx, "discover recheck", campaign_id, with_session=False))
 
 
 @cr_app.command("login")

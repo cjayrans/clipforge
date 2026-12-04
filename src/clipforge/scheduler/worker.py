@@ -183,11 +183,13 @@ def job_campaign_discovery(ctx: WorkerContext) -> None:
     button. Off unless `discovery.enabled`."""
     if not ctx.settings.app.discovery.enabled:
         return
-    from clipforge.crweb.ops import make_joiner
+    from clipforge.crweb.ops import make_joiner, make_rechecker
     from clipforge.discover.service import run_discovery
 
-    joiner = make_joiner(ctx.settings, ctx.factory) if ctx.settings.app.crweb.enabled else None
-    report = run_discovery(ctx.settings, ctx.factory, joiner=joiner, now=ctx.clock())
+    on = ctx.settings.app.crweb.enabled
+    joiner = make_joiner(ctx.settings, ctx.factory) if on else None
+    rechecker = make_rechecker(ctx.settings, ctx.factory) if on else None
+    report = run_discovery(ctx.settings, ctx.factory, joiner=joiner, rechecker=rechecker, now=ctx.clock())
     log.info("%s", report.summary())
 
 

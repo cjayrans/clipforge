@@ -42,7 +42,7 @@ def test_hook_spans_hook_seconds(app_config: AppConfig) -> None:
 def test_hook_event_in_top_third_and_wrapped(app_config: AppConfig) -> None:
     events = overlay_events("This heist went completely sideways fast", app_config.render)
     hook = next(e for e in events if e.style == HOOK_STYLE)
-    assert "\\pos(540,346)" in hook.text
+    assert "\\pos(540,403)" in hook.text  # 21 % of 1920
     assert "\\N" in hook.text
 
 

@@ -1,16 +1,21 @@
 """The verdict on each campaign rule, decided in code (pure; COMPLIANCE invariant 16).
 
 A rule is *supported* only when its quote is on the page, its capability exists, the parameters the model read make
-sense and, for account rules, the operator's own facts meet it. A rule the model could not read clearly, a quote that
-is not on the page, or a missing account fact is *unclear*. Everything else is *unsupported*. Supported rules are what
+sense and, for account rules, the operator's own facts meet it (or the operator confirmed it in Telegram). Operator
+rules (a one-time action only the account owner can do) are supported once the operator confirmed them
+(`JudgeContext.confirmed`, keys from `rule_key`); until then they are *unclear* with a reason starting with
+`OPERATOR_WHY`, and they never block a join (the campaign is paused until confirmed). A rule the model could not read
+clearly or a quote that is not on the page is *unclear*. Everything else is *unsupported*. Supported rules are what
 `campaign_gen` turns into the campaign JSON; anything else blocks the campaign and goes to the rule-gap log.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from typing import Any
 
 from clipforge.compliance import quote_on_page
@@ -19,6 +24,20 @@ from clipforge.discover.capabilities import BY_ID, TOPIC_REVIEW_FLAGS, TOPIC_SKI
 from clipforge.schemas import CampaignRule, Platform, RuleCategory, RuleVerdict
 
 LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
+TWITCH_LINK_RE = re.compile(r"(?:https?://)?(?:www\.|m\.)?twitch\.tv/([A-Za-z0-9_]{3,25})(?![A-Za-z0-9_])", re.I)
+TWITCH_NOT_LOGINS = {
+    "videos",
+    "directory",
+    "settings",
+    "downloads",
+    "p",
+    "jobs",
+    "search",
+    "subscriptions",
+    "inventory",
+}
+OPERATOR_WHY = "needs your one-time confirmation: "
+OVERLAY_LATER = "the image is fetched and placed after joining"
 OTHER_HOSTS = ("youtube.com", "youtu.be", "kick.com", "tiktok.com", "instagram.com", "x.com", "twitter.com")
 
 
@@ -43,6 +62,62 @@ class JudgeContext:
     max_clip_s: float = 45.0
     submit_minutes: int = 30
     posts_per_evening: int = 3
+    docs_read: frozenset[str] = frozenset()  # doc_key of every linked document whose text is in page_text
+    docs_failed: tuple[str, ...] = ()  # "url: why" of linked documents that could not be read
+    confirmed: frozenset[str] = frozenset()  # rule_key of operator rules the operator confirmed
+    overlay_ok: bool | None = None  # None: not prepared (before joining); True: image found and placed
+    overlay_problem: str = ""
+    today: date = field(default_factory=lambda: datetime.now(UTC).date())
+
+
+def rule_key(text: str) -> str:
+    """Stable key of a rule's quote (case and spacing ignored), for operator confirmations."""
+    norm = " ".join(text.lower().split())
+    return hashlib.sha256(norm.encode()).hexdigest()[:16]
+
+
+def doc_key(url: str) -> str:
+    """A linked document's identity: the Google file id when there is one, else the URL without query/fragment."""
+    m = re.search(r"/(?:document|spreadsheets|presentation|file)/d/([A-Za-z0-9_-]{10,})", url)
+    if m:
+        return "gdoc:" + m.group(1)
+    return url.split("#", 1)[0].split("?", 1)[0].rstrip("/").lower()
+
+
+def twitch_logins(text: str) -> list[str]:
+    """Twitch channel logins linked on the page (twitch.tv/<login>), in order, without duplicates."""
+    out: list[str] = []
+    for m in TWITCH_LINK_RE.finditer(text):
+        login = m.group(1).lower()
+        if login not in TWITCH_NOT_LOGINS and login not in out:
+            out.append(login)
+    return out
+
+
+GENERIC_WORDS = {"streamer", "streamers", "stream", "streams", "clip", "clips", "content", "gaming", "twitch",
+                 "recent", "only", "from", "their", "videos", "vods", "highlights", "channel", "creator"}  # fmt: skip
+
+
+def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
+    """The one Twitch channel linked on the page, when the rule names it: a name in the rule (4+ letters, possessive
+    and plural 's' dropped, not a generic word) starts the login, e.g. "Clip Danas Content" and twitch.tv/danaplays.
+    Anything else (no link, several links, a rule naming someone else) gives no channel."""
+    linked = twitch_logins(page_text)
+    if len(linked) != 1:
+        return []
+    login = linked[0]
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_]{3,}", rule_text.replace("'", "").replace("’", "")):
+        w = word.lower()
+        if w in GENERIC_WORDS:
+            continue
+        for stem in {w, w[:-1] if w.endswith("s") else w}:
+            if len(stem) >= 4 and login.startswith(stem):
+                return [login]
+    return []
+
+
+def needs_operator(rule: CampaignRule) -> bool:
+    return rule.verdict is RuleVerdict.UNCLEAR and rule.why.startswith(OPERATOR_WHY)
 
 
 def quote_found(quote: str, page_text: str) -> bool:
@@ -56,6 +131,19 @@ def _strs(v: Any) -> list[str]:
 
 def _num(v: Any) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _date(v: Any) -> date | None:
+    """An ISO date (YYYY-MM-DD) the model read from a 'from <date>' footage rule."""
+    if not isinstance(v, str):
+        return None
+    m = re.fullmatch(r"\s*(\d{4})-(\d{2})-(\d{2})\s*", v)
+    if m is None:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
 
 
 def _rule(r: ExtractedRule, verdict: RuleVerdict, why: str = "", params: dict[str, Any] | None = None) -> CampaignRule:
@@ -88,7 +176,13 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
     "english": ("english",),
     "vertical_hd": ("9:16", "vertical", "hd", "1080", "quality", "watermark", "black bar"),
     "copy_style": ("tone", "style", "caption", "funny", "humor", "humour", "meme", "vibe", "hook", "voice"),
-}
+    "creative_quality": ("creative", "viral", "quality", "basic", "low effort", "low-effort", "engaging",
+                         "entertaining", "hook", "pacing", "trend", "optimi"),
+    "original_clips": ("original", "stolen", "steal", "recycle", "reupload", "re-upload", "fake reaction",
+                       "make your own"),
+    "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
+    "show_streamer_face": ("face", "facecam", "webcam", "camera"),
+}  # fmt: skip
 STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
 
 
@@ -99,7 +193,8 @@ def _reads_like(capability: str, text: str) -> bool:
         return True
     if capability == "copy_style" and any(t in low for t in STYLE_TRAPS):
         return False
-    return any(w in low for w in words)
+    # Whole words or word starts only ("hd" never matches inside "shdw", "face" never inside "surface").
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w), low) for w in words)
 
 
 # Unclear rules whose missing detail is the kind the full brief shows after joining (code safety net next to the
@@ -109,7 +204,7 @@ AFTER_JOIN_RE = re.compile(
     r"requirements? document|reference (?:file|material|doc)|creator requirement|see the brief|check the brief",
     re.I,
 )
-NEVER_DEFERRED = ("not on the campaign page", "does not read like", "in config")
+NEVER_DEFERRED = ("not on the campaign page", "does not read like")
 
 
 def deferrable(r: ExtractedRule, rule: CampaignRule) -> bool:
@@ -117,6 +212,8 @@ def deferrable(r: ExtractedRule, rule: CampaignRule) -> bool:
     quotes that do not fit their capability and missing account facts are never deferred."""
     if rule.verdict is not RuleVerdict.UNCLEAR or any(n in rule.why for n in NEVER_DEFERRED):
         return False
+    if rule.why.startswith((OPERATOR_WHY, OVERLAY_LATER)):  # operator confirms after joining; image after joining
+        return True
     if rule.capability == "twitch_vods" and rule.why.startswith("no valid Twitch channel login"):
         return True
     return bool(r.unclear and (r.after_join or AFTER_JOIN_RE.search(f"{r.text} {r.why}")))
@@ -132,13 +229,18 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     U, S, Q = RuleVerdict.UNSUPPORTED, RuleVerdict.SUPPORTED, RuleVerdict.UNCLEAR
     if not quote_found(r.text, ctx.page_text):
         return _rule(r, Q, "the quoted rule is not on the campaign page (model paraphrased or invented it)")
-    if r.unclear:
-        return _rule(r, Q, r.why or "the model could not read this rule clearly")
     cap = BY_ID.get(r.capability or "")
+    decided_in_code = cap is not None and (cap.kind in ("operator", "fact") or cap.id == "requirements_doc")
+    if r.unclear and not decided_in_code:
+        return _rule(r, Q, r.why or "the model could not read this rule clearly")
     if cap is None:
         return _rule(r, U, r.why or "no pipeline capability matches this rule")
     if cap.kind == "none":
         return _rule(r, U, f"not supported yet: {cap.meaning}")
+    if cap.kind == "operator":
+        if rule_key(r.text) in ctx.confirmed:
+            return _rule(r, S, "confirmed by the operator")
+        return _rule(r, Q, OPERATOR_WHY + _operator_task(cap.id, r.text))
     if not _reads_like(cap.id, r.text):
         return _rule(r, Q, f"the quote does not read like '{cap.meaning}'")
     p = r.params
@@ -155,6 +257,8 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, S, params={"platforms": both}) if both else _rule(r, U, "none of the platforms we post to")
         case "twitch_vods":
             channels = [c.lower().lstrip("@") for c in _strs(p.get("channels"))]
+            if not channels:  # the page links the channel (twitch.tv/<login>) without naming the login in the rule
+                channels = linked_channel_for(r.text, ctx.page_text)
             bad = [c for c in channels if not LOGIN_RE.match(c)]
             if not channels or bad:
                 return _rule(r, Q, "no valid Twitch channel login named" + (f" ({', '.join(bad)})" if bad else ""))
@@ -165,6 +269,12 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, U, "footage on a platform we never download from (YouTube, Kick, socials)")
             return _rule(r, S, params={"urls": urls})
         case "recency_days":
+            since = _date(p.get("text"))
+            if since is not None:  # "from <date> to campaign end": never older than the date, at most 7 days
+                age = (ctx.today - since).days
+                if age < 1:
+                    return _rule(r, Q, f"footage allowed only from {since.isoformat()}, under a day ago")
+                return _rule(r, S, params={"days": min(7, age), "text": since.isoformat()})
             days = _num(p.get("days"))
             if days is None:
                 return _rule(r, Q, "no number of days given")
@@ -180,6 +290,23 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, S, params={"min_s": lo, "max_s": hi})
         case "copy_style":
             return _rule(r, S, params={"text": str(p.get("text") or r.text)[:500]})
+        case "creative_quality":
+            return _rule(r, S, params={"text": r.text[:500]})
+        case "show_streamer_face":
+            return _rule(r, S)
+        case "overlay_image":
+            if ctx.overlay_ok is None:
+                return _rule(r, Q, OVERLAY_LATER)
+            if ctx.overlay_ok:
+                return _rule(r, S, params={"urls": _strs(p.get("urls"))})
+            return _rule(r, U, ctx.overlay_problem or "no usable image found for the overlay")
+        case "requirements_doc":
+            urls = [u for u in _strs(p.get("urls")) if u.startswith("http")]
+            missing = [u for u in urls if doc_key(u) not in ctx.docs_read]
+            if (urls and not missing) or (not urls and ctx.docs_read and not ctx.docs_failed):
+                return _rule(r, S, "the linked document was read; its rules are checked one by one")
+            failed = "; ".join(ctx.docs_failed)[:300]
+            return _rule(r, Q, f"linked document not read: {', '.join(missing) or failed or 'no link found'}")
         case "banned_topics":
             topics = [t.lower() for t in _strs(p.get("topics"))]
             unknown = [t for t in topics if t not in TOPIC_SKIP_RULES and t not in TOPIC_REVIEW_FLAGS]
@@ -207,6 +334,8 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             | "one_campaign_per_post"
             | "english"
             | "vertical_hd"
+            | "original_clips"
+            | "no_platform_branding"
         ):
             return _rule(r, S)
         case "audience_tier1_min" | "engagement_min":
@@ -215,13 +344,12 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             if need is None:
                 return _rule(r, Q, "no percentage given")
             if have is None:
-                return _rule(
-                    r,
-                    Q,
-                    "enter account_sets.<set>.facts."
-                    + ("tier1_audience_pct" if cap.id == "audience_tier1_min" else "engagement_rate_pct")
-                    + " in config",
-                )
+                if rule_key(r.text) in ctx.confirmed:
+                    return _rule(r, S, "confirmed by the operator")
+                field = "tier1_audience_pct" if cap.id == "audience_tier1_min" else "engagement_rate_pct"
+                what = "tier-1 audience" if cap.id == "audience_tier1_min" else "engagement rate"
+                return _rule(r, Q, OPERATOR_WHY + f"confirm your account's {what} is at least {need:g}% "
+                             f"(or enter account_sets.<set>.facts.{field} in config)")  # fmt: skip
             return _rule(r, S) if have >= need else _rule(r, U, f"needs {need:g}%, the account has {have:g}%")
         case "followers_min":
             need = _num(p.get("count"))
@@ -230,10 +358,22 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, Q, "no follower count given")
             missing = [pl for pl in plats if pl in ours and Platform(pl) not in ctx.facts.followers]
             if missing:
-                return _rule(r, Q, f"enter follower counts for {', '.join(missing)} in config")
+                if rule_key(r.text) in ctx.confirmed:
+                    return _rule(r, S, "confirmed by the operator")
+                return _rule(r, Q, OPERATOR_WHY + f"confirm you have at least {need:g} followers on "
+                             f"{', '.join(missing)} (or enter the counts in config)")  # fmt: skip
             low = [pl for pl in plats if pl in ours and ctx.facts.followers[Platform(pl)] < need]
             return _rule(r, U, f"needs {need:g} followers on {', '.join(low)}") if low else _rule(r, S)
     return _rule(r, U, f"no verdict logic for {cap.id}")  # pragma: no cover - every catalogue id is handled above
+
+
+def _operator_task(capability: str, text: str) -> str:
+    if capability == "no_ai_editing":
+        return (
+            "this campaign forbids AI clipping tools. clipforge uses AI to find moments and write hooks (you approve "
+            "every clip). Confirm only if you accept that risk: " + text[:200]
+        )
+    return "do it yourself once, or check that it is true for your account: " + text[:240]
 
 
 def judge_all(rules: Sequence[ExtractedRule], ctx: JudgeContext) -> list[CampaignRule]:

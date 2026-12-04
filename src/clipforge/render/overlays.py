@@ -23,9 +23,11 @@ AD_LABEL_POS = (48, 548)  # left edge, under the hook's worst case (y <= 525) an
 AD_LABEL_SIZE = 48
 AD_LABEL_PAD = 12  # box padding (BorderStyle 3 uses the outline width as padding)
 AD_LABEL_BOX_ALPHA = 0x40  # ASS alpha of the box: 0x00 opaque .. 0xFF clear; 0x40 = 75 % opaque black
-HOOK_Y_PCT = 18.0  # top third
-HOOK_LINE_CHARS = 16
+HOOK_Y_PCT = 21.0  # top fifth; leaves room for the "Ad" label right above it, under the top UI zone
+HOOK_SIZE_FACTOR = 0.85  # hook font = style size x this (2026-12-04: was 1.1, a block over the action)
+HOOK_LINE_CHARS = 20
 HOOK_MAX_LINES = 3
+HOOK_PAD = 14  # hook box padding (BorderStyle 3 outline)
 AD_LABEL_LAYER = 10
 HOOK_LAYER = 5
 
@@ -99,12 +101,12 @@ def overlay_styles(style: Style) -> list[AssStyle]:
         AssStyle(
             name=HOOK_STYLE,
             font=style.font,
-            size=round(style.size * 1.1),
+            size=round(style.size * HOOK_SIZE_FACTOR),
             primary=ass_colour(style.primary if style.box else "#FFFFFF"),
             outline_colour=ass_colour(box, alpha=0 if style.box else 0x30),
             back_colour=ass_colour(box, alpha=0 if style.box else 0x30),
             border_style=3,
-            outline=18,
+            outline=HOOK_PAD,
             alignment=5,
         ),
     ]

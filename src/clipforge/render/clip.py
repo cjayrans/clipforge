@@ -94,6 +94,7 @@ class _Choice:
     face_rect: Rect | None = None
     facecam_rect: Rect | None = None
     reasons: list[str] = field(default_factory=list)
+    placement: campaign_overlay.OverlayPlacement | None = None  # the campaign overlay as placed for this layout
 
 
 @contextlib.contextmanager
@@ -117,7 +118,7 @@ def _choose_layout(
     src_w: int,
     src_h: int,
     facecam_box: PxBox | None,
-    placement: campaign_overlay.OverlayPlacement | None,
+    placements: Callable[[str], campaign_overlay.OverlayPlacement | None],
     presence_fn: PresenceFn,
     timings: dict[str, float],
 ) -> _Choice:
@@ -126,7 +127,9 @@ def _choose_layout(
     text = app.render.ad_label_text
     skipped: list[str] = []
     for name in layouts.candidates(req.layout, req.content_kind, facecam_box is not None):
+        placement = None
         try:
+            placement = placements(name)
             if name == "stacked":
                 if facecam_box is None:
                     raise layouts.LayoutUnavailable("no facecam found or set for this source")
@@ -155,11 +158,13 @@ def _choose_layout(
                 face = layouts.face_rect_out(presence.face, facecam_box)
                 panel = layouts.facecam_panel()
                 texts = campaign_overlay.place_texts(text, placement, styles, face=face, panel=panel)
-                return _Choice("stacked", texts, face_rect=face, facecam_rect=panel, reasons=skipped)
+                return _Choice(
+                    "stacked", texts, face_rect=face, facecam_rect=panel, reasons=skipped, placement=placement
+                )
             if name == "crop" and req.content_kind == "game" and not layouts.croppable("crop", src_w, src_h):
                 raise layouts.LayoutUnavailable("source is not wider than 9:16")
             texts = campaign_overlay.place_texts(text, placement, styles)
-            return _Choice(name, texts, reasons=skipped)
+            return _Choice(name, texts, reasons=skipped, placement=placement)
         except layouts.LayoutUnavailable as exc:
             skipped.append(f"{name}: {exc}")
         except campaign_overlay.OverlayPlacementError as exc:
@@ -270,13 +275,20 @@ def render_candidate(
     # Campaign overlay: placed and checked per layout (never covers captions, hook, face or platform UI); the hook and
     # the "Ad" label go to the first spots clear of it (invariant 3). A conflict moves to the next layout candidate;
     # with none left the render is refused. Nothing is shrunk or moved silently.
-    placement = None
-    if req.overlay is not None:
-        try:
-            placement = campaign_overlay.load_placement(req.overlay, project_root())
+    overlay_cfg = req.overlay
+    if overlay_cfg is not None:
+        try:  # file problems (missing, no alpha) refuse the render for every layout
+            campaign_overlay.load_placement(overlay_cfg, project_root())
         except campaign_overlay.OverlayPlacementError as exc:
             raise RenderError(f"campaign overlay: {exc}") from exc
-    choice = _choose_layout(req, app, src.width, src.height, facecam_box, placement, presence_fn, timings)
+
+    def placements(layout: str) -> campaign_overlay.OverlayPlacement | None:
+        if overlay_cfg is None:
+            return None
+        return campaign_overlay.load_placement(overlay_cfg, project_root(), layout)
+
+    choice = _choose_layout(req, app, src.width, src.height, facecam_box, placements, presence_fn, timings)
+    placement = choice.placement
 
     note = ""
     max_pan: float | None = None

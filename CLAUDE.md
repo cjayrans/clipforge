@@ -15,7 +15,9 @@ note in your summary, because four parallel branches depend on it.
 - Only download sources whose URL is registered on the campaign. Read Content Rewards only through the public
   discover directory and campaign pages (`discover/`) and our own campaign and submission pages through the paced
   browser (`crweb/`, contentrewards.com only, 1 join a night, 3 a week, stop on CAPTCHA/login/unexpected page).
-  Never automate whop.com (its terms ban automated access), Vyro, or platforms.
+  Requirement documents a campaign links to (Google Docs, Notion, web pages) may be read, read-only and signed out
+  (`discover/docs.py`; Carson's approval 2026-12-04). Never automate whop.com (its terms ban automated access), Vyro,
+  or platforms.
 - No live (public) publishing from tests or dev runs. `PUBLISH_MODE` defaults to `dry_run`.
 - Never read, print, or log `.env` or any secret. Config comes from environment variables via `clipforge.config`.
 

@@ -1,12 +1,16 @@
 """Low-resolution Gemini skim of the whole VOD (prompt `prompts/skim_moments.md`, `gemini.skim_model`), in
-overlapping chunks (`gemini.skim_chunk_s`, `skim_overlap_s`) at `gemini.skim_height` px and `skim_fps`, with audio.
+overlapping chunks (`gemini.skim_chunk_s`, `skim_overlap_s`) at `gemini.skim_height` px and `skim_fps`, with audio,
+cut keyframes-only (fast) with the next chunk cut while Gemini reads the current one.
 It finds quiet visual moments the audience missed; every proposal is watched in full (watch.py) like a crowd
 candidate. A chunk that fails is skipped and reported; a Gemini cap stops the skim (what it found is kept).
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +41,7 @@ class SkimOutcome:
     failed: list[str] = field(default_factory=list)
     stopped: str | None = None
     stop_scope: str | None = None  # "night" (night cap, Free Tier key) also stops the watch stage
+    out_of_time: bool = False  # the finder's skim time share ran out (the rest of the VOD was not skimmed)
     tokens_in: int = 0
     tokens_out: int = 0
     seconds: float = 0.0
@@ -105,7 +110,10 @@ def skim_vod(
     prompt: Prompt | None = None,
     scratch: Path | None = None,
     runner: Runner = watchdog.run_watched,
+    deadline: float | None = None,
 ) -> SkimOutcome:
+    """Chunks are cut keyframes-only, the next one while Gemini reads the current one. `deadline` (client.clock
+    time): no chunk is started after it; what was found so far is kept (`out.out_of_time`)."""
     prompt = prompt or load_prompt(PROMPT_NAME)
     g = client.app.gemini
     out = SkimOutcome()
@@ -113,14 +121,38 @@ def skim_vod(
     if limit <= 0 or not g.skim_enabled:
         return out
     base = catalogue_values(profile)
-    for a, b in skim_chunks(duration_s, g.skim_chunk_s, g.skim_overlap_s):
-        out.chunks += 1
-        with tempfile.TemporaryDirectory(prefix="skim-", dir=scratch) as tmp:
+    chunks = skim_chunks(duration_s, g.skim_chunk_s, g.skim_overlap_s)
+    with (
+        tempfile.TemporaryDirectory(prefix="skim-", dir=scratch) as tmp,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="skim-cut") as pool,
+    ):
+
+        def start_cut(i: int) -> Future[Path]:
+            a, b = chunks[i]
+            dest = Path(tmp) / f"s{i}.mp4"
+            ctx = contextvars.copy_context()  # the watchdog stage applies to the cut thread too
+            return pool.submit(
+                ctx.run, cut, src, a, b, dest, height=g.skim_height, fps=1.0, runner=runner, keyframes_only=True
+            )
+
+        pending: Future[Path] | None = start_cut(0) if chunks else None
+        for i, (a, b) in enumerate(chunks):
+            assert pending is not None
+            fut, pending = pending, None
+            if deadline is not None and client.clock() >= deadline:
+                out.out_of_time = True
+                fut.cancel()
+                break
+            out.chunks += 1
             try:
-                path = cut(src, a, b, Path(tmp) / "s.mp4", height=g.skim_height, fps=1.0, runner=runner)
+                path = fut.result()
             except MediaError as exc:
                 out.failed.append(f"{a:.0f}-{b:.0f}s: {exc}")
+                if i + 1 < len(chunks):
+                    pending = start_cut(i + 1)
                 continue
+            if i + 1 < len(chunks):
+                pending = start_cut(i + 1)
             video = (
                 VideoInput(duration_s=b - a, data=path.read_bytes())
                 if path.stat().st_size / 1e6 <= g.inline_max_mb
@@ -148,9 +180,14 @@ def skim_vod(
                 continue
             finally:
                 client.delete(video)
-        out.tokens_in += res.input_tokens
-        out.tokens_out += res.output_tokens + res.thought_tokens
-        out.seconds += res.seconds
-        out.proposals.extend(parse_skim(res.data, offset_s=a, chunk_s=b - a, max_s=profile.window.max_s))
+                path.unlink(missing_ok=True)
+            out.tokens_in += res.input_tokens
+            out.tokens_out += res.output_tokens + res.thought_tokens
+            out.seconds += res.seconds
+            out.proposals.extend(parse_skim(res.data, offset_s=a, chunk_s=b - a, max_s=profile.window.max_s))
+        if pending is not None:
+            pending.cancel()
+            with contextlib.suppress(BaseException):
+                pending.result()
     out.proposals = dedupe(out.proposals)
     return out

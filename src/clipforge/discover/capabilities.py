@@ -6,7 +6,13 @@ Kinds:
 - field: maps to a CampaignIn setting the pipeline enforces (tags, platforms, footage source, length, ...);
 - policy: something the pipeline always does (never deletes posts, never automates engagement, ...);
 - fact: compared with the operator's account facts in config (`account_sets.<name>.facts`);
+- operator: a one-time action or statement only the operator can make (join a community, put links in a bio, send
+  analytics when asked, confirm the campaign accepts our tooling). Supported once the operator confirms it in Telegram
+  (`discover/confirm.py`); never done or assumed by code;
 - none: no capability today. Always unsupported, with an enhancement idea for the weekly gap report.
+
+`CATALOGUE_VERSION` goes up whenever a capability is added or changes kind: discovery then re-checks the campaigns it
+paused with an older catalogue (`discover/recheck.py`).
 """
 
 from __future__ import annotations
@@ -16,7 +22,9 @@ from typing import Literal
 
 from clipforge.schemas import RuleCategory
 
-Kind = Literal["field", "policy", "fact", "none"]
+Kind = Literal["field", "policy", "fact", "operator", "none"]
+CATALOGUE_VERSION = 2  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
+# original_clips, no_platform_branding, operator_action, no_ai_editing (operator)
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,13 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("recency_days", "field", C.RECENCY_WINDOW, "Only footage from the last N days / recent streams (params.days; 7 when it only says 'recent')."),
     Capability("clip_length", "field", C.CLIP_LENGTH, "Clip length limits (params.min_s, params.max_s)."),
     Capability("copy_style", "field", C.OTHER, "Tone or style for captions and hooks (params.text)."),
+    Capability("creative_quality", "policy", C.OTHER, "A quality bar: creative, viral, high-quality, engaging edits with strong hooks, not basic or low-effort clips (every clip is judged by a model watching it and needs a minimum score; hooks and captions are written per clip)."),
+    Capability("show_streamer_face", "field", C.REQUIRED_OVERLAY, "The streamer's face / facecam must be visible in every video (rendered facecam-on-top layout)."),
+    Capability("overlay_image", "field", C.REQUIRED_OVERLAY, "A supplied image (banner, logo, watermark) must be visible on every video (params.urls: links to the image or the assets folder, if shown)."),
+    Capability("requirements_doc", "policy", C.OTHER, "A pointer to an external requirements document (Google Doc, Notion, web page) with more rules (params.urls). Its text is read and its rules are listed separately."),
+    Capability("original_clips", "policy", C.BANNED_CONTENT, "Clips must be original: cut by us from the source, not stolen from or recycled from other clippers or the streamer's own pages, no fake reactions."),
+    Capability("no_platform_branding", "policy", C.OTHER, "No logos or UI of other platforms (YouTube, TikTok, Instagram, Snapchat) in the edit."),
+    Capability("operator_action", "operator", C.ACCOUNT_REQUIREMENTS, "Something the account owner does once by hand: join a community/Discord/Whop, put links in the bio, tag accounts on the profile, send analytics or screen recordings when asked."),
     Capability("banned_topics", "field", C.BANNED_CONTENT, "Content clips must not show (params.topics, short words like spoilers, cutscenes, nudity)."),
     Capability("vertical_hd", "policy", C.OTHER, "Vertical 9:16, HD quality, no black bars, no watermark of another app."),
     Capability("never_delete_posts", "policy", C.POSTING_LIMITS, "Posts must stay up for N days or must not be deleted (params.days)."),
@@ -52,9 +67,9 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("dedicated_account", "none", C.ACCOUNT_REQUIREMENTS, "A themed or dedicated account only for this streamer/campaign/game."),
     Capability("required_sound", "none", C.AUDIO_REQUIREMENTS, "A specific song or sound must be used or added."),
     Capability("on_video_cta", "none", C.REQUIRED_OVERLAY, "A call to action spoken or shown in the video itself (not only the caption)."),
-    Capability("overlay_image", "none", C.REQUIRED_OVERLAY, "An overlay, logo, end card or watermark image must be on the video."),
+    Capability("end_card_video", "none", C.REQUIRED_OVERLAY, "A supplied video clip (intro, outro, end card video, product demo) must be added to every video."),
     Capability("posting_quota", "none", C.POSTING_LIMITS, "A minimum number of posts per day/week."),
-    Capability("no_ai_editing", "none", C.OTHER, "No AI tools, automated or AI-assisted editing."),
+    Capability("no_ai_editing", "operator", C.OTHER, "No AI tools / AI clipping platforms (e.g. Opus, Vizard), automated or AI-assisted editing."),
     Capability("application", "none", C.ACCOUNT_REQUIREMENTS, "You must apply and be accepted before posting."),
     Capability("other_platform_footage", "none", C.FOOTAGE_SOURCE, "Footage from YouTube, Kick or anywhere other than Twitch or supplied files."),
     Capability("manual_editing_style", "none", C.OTHER, "A specific edit style the pipeline does not make (memes with stock footage, split screens with other videos, voice-overs)."),

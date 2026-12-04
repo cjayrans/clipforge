@@ -109,7 +109,7 @@ def test_render_candidate_manifest(tmp_path: Path, app_config: AppConfig) -> Non
     assert (m.width, m.height, m.fps) == (1080, 1920, 30.0)
     assert m.duration_s == 30.02
     assert (m.has_ad_label, m.ad_label_start_s, m.ad_label_end_s) == (True, 0.0, 3.0)
-    assert (m.ad_label_layout, m.ad_label_box) == (3, True)
+    assert (m.ad_label_layout, m.ad_label_box) == (4, True)
     assert m.hook_rect is not None
     assert m.caption_rect is not None
     assert m.ad_label_rect is not None
@@ -272,17 +272,18 @@ def test_ad_label_pixels_visible_then_gone(
 ) -> None:
     """Invariant 3 on real pixels. Compare the rendered clip with a baseline encode of the same window and crop but
     no ASS: the label box differs strongly at 0.5 s and 2.5 s (label on) and barely at 4 s (label off)."""
-    from clipforge.render.encode import EncodeSettings, build_ffmpeg_args, default_plan, run_ffmpeg
+    from clipforge.render.encode import EncodeSettings, build_ffmpeg_args, run_ffmpeg
 
     req = request(tmp_path, start_s=40.0, end_s=52.0, content_kind="game", hook="", words=[])
-    m = render_candidate(req, app_config)  # 40-52 s is one fit_blur shot of the fixture (cuts at 30 s and 60 s)
+    m = render_candidate(req, app_config)  # 40-52 s is one shot of the fixture (cuts at 30 s and 60 s)
+    assert m.crop_plan is not None
     baseline = str(tmp_path / "baseline.mp4")
     run_ffmpeg(
         build_ffmpeg_args(
             m.model_copy(update={"clip_path": baseline}),
             source_path=req.source_path,
             clip_start_s=req.start_s,
-            crop_plan=default_plan(m.duration_s, req.start_s),
+            crop_plan=m.crop_plan,  # the render's own crop: only the ASS differs
             ass_path=None,
             settings=EncodeSettings.from_config(app_config.render),
         )

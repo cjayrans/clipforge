@@ -78,7 +78,9 @@ UI_BOTTOM_PCT = 20.0
 # layout, the streamer's face, and those must keep clear of each other (`layout_geometry_problems`). Older manifests
 # (layout 1: label at the top-left corner, before 2026-11-25) keep only the timing checks, so clips already reviewed or
 # approved are not re-judged by rules they were not rendered under.
-AD_LABEL_LAYOUT = 3
+# Layout 4 (2026-12-04): same checks as 3; the label sits right above the hook first, a campaign overlay is placed as a
+# small top-left tag, the hook is smaller.
+AD_LABEL_LAYOUT = 4
 AD_LABEL_PLACEMENT_FROM = 2
 LAYOUT_GEOMETRY_FROM = 3
 
@@ -770,6 +772,50 @@ def assert_automation_host(url: str) -> None:
         raise ComplianceError(
             14, f"browser automation is only allowed on contentrewards.com, not {urlsplit(url).netloc}"
         )
+
+
+# Invariant 14, documentation pages (operator approval 2026-12-04): a requirement document a campaign links to may be
+# read, read-only and signed out (plain HTTP, or a fresh headless browser with no cookies when the page needs
+# JavaScript). Never whop.com (its terms ban automated access), platforms, Vyro, chat invites, or Content Rewards
+# (whose pages only the paced browser reads).
+DOC_REFUSED_DOMAINS = (
+    *_REFUSED_DOMAINS, *_YOUTUBE_DOMAINS, *_KICK_DOMAINS, *_TWITCH_DOMAINS,
+    "whop.com", "snapchat.com", "discord.com", "discord.gg", "t.me", "telegram.me", "linktr.ee",
+    # platform media CDNs (YouTube and Twitch images and video)
+    "ytimg.com", "ggpht.com", "googlevideo.com", "jtvnw.net", "ttvnw.net", "twitchcdn.net",
+)  # fmt: skip
+
+
+def _private_host(host: str) -> bool:
+    """localhost, or an IP literal that is loopback, private, link-local or reserved (page text is untrusted)."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+
+def is_readable_doc_url(url: str) -> bool:
+    """Invariant 14: True if `url` is an http(s) page the documentation reader (or the campaign-asset fetcher) may
+    open: not a refused host, not a local or private address."""
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    return (
+        parts.scheme.lower() in ("http", "https")
+        and bool(host)
+        and not _host_matches(host, DOC_REFUSED_DOMAINS)
+        and not _private_host(host)
+    )
+
+
+def assert_doc_url(url: str) -> None:
+    """Invariant 14: the documentation reader never opens a refused host (also checked for every redirect)."""
+    if not is_readable_doc_url(url):
+        raise ComplianceError(14, f"not a documentation page we may read: {urlsplit(url).netloc or url[:80]}")
 
 
 class PaceCounts(NamedTuple):

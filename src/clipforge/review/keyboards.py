@@ -26,9 +26,24 @@ MISSED = "mis"
 RECONCILE = "rc"
 VOD_ADD = "va"  # moments-v2: register a proposed VOD as a source
 VOD_DISMISS = "vd"
+RULES_CONFIRM = "rok"  # the operator did the one-time rule actions of a joined campaign (discover/confirm.py)
 
 ACTIONS = frozenset(
-    {APPROVE, REJECT, REJECT_REASON, NEW_HOOK, SHORTER, ARM, SKIP, SUBMITTED, MISSED, RECONCILE, VOD_ADD, VOD_DISMISS}
+    {
+        APPROVE,
+        REJECT,
+        REJECT_REASON,
+        NEW_HOOK,
+        SHORTER,
+        ARM,
+        SKIP,
+        SUBMITTED,
+        MISSED,
+        RECONCILE,
+        VOD_ADD,
+        VOD_DISMISS,
+        RULES_CONFIRM,
+    }  # fmt: skip
 )
 
 REASON_LABELS: dict[RejectReason, str] = {
@@ -83,6 +98,14 @@ def review_keyboard(clip_id: int, stamp: int) -> InlineKeyboardMarkup:
 def vod_keyboard(proposal_id: int) -> InlineKeyboardMarkup:
     """Add registers the VOD as a source (the only way a proposed VOD is ever downloaded); Dismiss forgets it."""
     return InlineKeyboardMarkup([[_btn("Add", VOD_ADD, proposal_id), _btn("Dismiss", VOD_DISMISS, proposal_id)]])
+
+
+def rules_confirm_keyboard(campaign_id: int, group_id: str, url: str, *, risk: bool = False) -> InlineKeyboardMarkup:
+    """Confirm stores the operator's confirmation of exactly the rules of this message and re-checks the campaign."""
+    label = "I accept this risk" if risk else "Confirm: all done"
+    return InlineKeyboardMarkup(
+        [[_btn(label, RULES_CONFIRM, campaign_id, group_id), InlineKeyboardButton("Open campaign", url=url)]]
+    )
 
 
 def reject_reason_keyboard(clip_id: int, stamp: int) -> InlineKeyboardMarkup:

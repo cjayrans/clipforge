@@ -96,18 +96,19 @@ def test_render_keeps_ad_label_clear_of_any_overlay_placement(app_config: AppCon
     def at(opaque: Rect) -> co.OverlayPlacement:
         return co.OverlayPlacement(path=Path("o.png"), rect=opaque, opaque_rect=opaque, width=2, height=2, sha256="0")
 
-    for opaque, expected_y in (
-        (Rect(x0=0, y0=0, x1=10, y1=10), 548),
-        (Rect(x0=0, y0=520, x1=400, y1=640), 660),  # covers the default spot: label moves under it
-        (Rect(x0=600, y0=90, x1=1080, y1=200), 548),
+    for opaque in (
+        Rect(x0=0, y0=0, x1=10, y1=10),
+        Rect(x0=0, y0=520, x1=400, y1=640),
+        Rect(x0=600, y0=90, x1=1080, y1=200),
+        Rect(x0=400, y0=150, x1=700, y1=300),  # covers the spot above the hook: the label moves on
+        Rect(x0=0, y0=150, x1=1080, y1=300),  # covers the whole top band
     ):
         ad = co.place_ad_label(app_config.render.ad_label_text, at(opaque), styles)
-        assert ad.y == expected_y
         assert not ad.rect.intersects(opaque)
         assert co.ad_label_problems(ad.rect, styles, at(opaque)) == []
     # No clear spot left: refused, never drawn underneath.
     with pytest.raises(co.OverlayPlacementError, match="no clear place"):
-        co.place_ad_label(app_config.render.ad_label_text, at(Rect(x0=0, y0=500, x1=400, y1=1200)), styles)
+        co.place_ad_label(app_config.render.ad_label_text, at(Rect(x0=0, y0=150, x1=1080, y1=1500)), styles)
 
 
 @pytest.fixture
@@ -132,7 +133,7 @@ def test_real_render_overlay_whole_clip_and_ad_label_visible(
     from tests.support.overlay_png import FAKE_OVERLAY_REL
 
     fake_overlay = CampaignOverlay.model_validate(
-        {"path": FAKE_OVERLAY_REL, "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.5}
+        {"path": FAKE_OVERLAY_REL, "anchor": "fixed", "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.5}
     )
 
     req = request(tmp_path, start_s=40.0, end_s=52.0, content_kind="game", hook="", words=[])
@@ -194,14 +195,14 @@ def test_older_manifests_keep_their_rules() -> None:
     assert_render_manifest(manifest())  # pre-overlay manifests had no rect at all
 
 
-def test_new_renders_use_layout3(tmp_path: Path, app_config: AppConfig) -> None:
+def test_new_renders_use_layout4(tmp_path: Path, app_config: AppConfig) -> None:
     """A real render_candidate call (ffmpeg faked) writes label layout 3 (layout 2's rules plus the recorded hook and
     caption geometry), the dark box, and a label rect out of the UI."""
     from clipforge.compliance import AD_LABEL_LAYOUT
     from tests.render.test_clip import Fakes, request
 
     m = Fakes().render(request(tmp_path), app_config)
-    assert AD_LABEL_LAYOUT == 3
+    assert AD_LABEL_LAYOUT == 4  # 2026-12-04: label above the hook, overlay as a top-left tag (same checks as 3)
     assert m.ad_label_layout == AD_LABEL_LAYOUT
     assert m.hook_rect is not None
     assert m.caption_rect is not None
@@ -309,7 +310,7 @@ def test_every_layout_keeps_label_hook_captions_overlay_and_face_apart(
     fakes = Fakes()
     fakes.presence = Presence(ratio=0.9, samples=60, face=PxBox(x=172, y=64, w=100, h=110), variation=20.0)
     ov = CampaignOverlay.model_validate(
-        {"path": FAKE_OVERLAY_REL, "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.6}
+        {"path": FAKE_OVERLAY_REL, "anchor": "fixed", "position": {"x_pct": 50, "y_pct": 31.5}, "scale": 0.6}
     )
     m = fakes.render(
         request(

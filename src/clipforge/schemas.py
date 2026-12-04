@@ -192,7 +192,12 @@ class CampaignOverlay(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(min_length=1, description="Repo-relative path, under campaigns/assets/, of a .png file.")
-    position: OverlayPosition
+    # 2026-12-04 (contract change, flagged in PR #20): "tag" (default) places the image like clippers place a
+    # streamer tag: small, top-left of the gameplay (under the facecam panel when stacked, under the top platform UI
+    # otherwise), never in the middle of the action; `position` is ignored and `scale` is capped
+    # (render.campaign_overlay.TAG_MAX_SCALE). "fixed" uses `position` and `scale` as given.
+    anchor: Literal["tag", "fixed"] = "tag"
+    position: OverlayPosition | None = None
     scale: float = Field(gt=0, le=1, description="Image width as a fraction of the 1080 px frame width.")
     full_duration: bool = Field(
         default=True, description="True: shown for the whole clip. False: shown from the end of the hook."
@@ -207,6 +212,12 @@ class CampaignOverlay(BaseModel):
         if not v.lower().endswith(".png"):
             raise ValueError("overlay.path must be a .png file")
         return v
+
+    @model_validator(mode="after")
+    def _fixed_needs_position(self) -> CampaignOverlay:
+        if self.anchor == "fixed" and self.position is None:
+            raise ValueError("overlay.anchor 'fixed' needs a position")
+        return self
 
 
 class FacecamBoxPct(BaseModel):
