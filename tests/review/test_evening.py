@@ -329,3 +329,18 @@ async def test_submitted_and_missed_buttons(deps: BotDeps, factory: Factory, ses
     assert session.get(SubmissionRow, a.id).state is SubmissionState.SUBMITTED  # type: ignore[union-attr]
     assert session.get(SubmissionRow, b.id).state is SubmissionState.MISSED  # type: ignore[union-attr]
     assert session.scalars(select(PostRow)).all()
+
+
+def test_a_fixed_arm_time_wins_when_it_is_before_the_first_slot(settings: Settings) -> None:
+    from datetime import time
+
+    noon = settings.app.model_copy(update={"arm_message_at": time(12, 0)})
+    s = Settings(noon, settings.secrets, settings.env)
+    for day in (date(2026, 11, 23), date(2026, 11, 28)):  # weekday and Saturday
+        at = arm_time(s, day)
+        assert at is not None
+        assert f"{at.astimezone(s.app.tz):%H:%M}" == "12:00"
+    late = settings.app.model_copy(update={"arm_message_at": time(21, 0)})  # after the first slot: ignored
+    at = arm_time(Settings(late, settings.secrets, settings.env), date(2026, 11, 23))
+    assert at is not None
+    assert f"{at.astimezone(settings.app.tz):%H:%M}" == "20:00"

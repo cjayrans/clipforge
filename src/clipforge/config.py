@@ -358,6 +358,9 @@ class AppConfig(_Strict):
     operator_window: OperatorWindow
     slots: SlotTimes
     arm_message_minutes_before_first_slot: int = Field(ge=0)
+    # A fixed local time for the arm message (Carson 2026-12-04: noon, so it is easy to tap; clips approved after
+    # arming still fill tonight's slots). Unset, or not before the first slot: the minutes rule above applies.
+    arm_message_at: time | None = None
     submission_window_minutes: int = Field(gt=0)
     submission_reminder_minutes: int = Field(gt=0)
     publish_mode: PublishMode = PublishMode.DRY_RUN

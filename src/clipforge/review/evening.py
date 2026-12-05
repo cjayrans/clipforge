@@ -44,10 +44,16 @@ def local_day(settings: Settings, now: datetime) -> date:
 
 
 def arm_time(settings: Settings, day: date) -> datetime | None:
-    """When the arm message goes out: `arm_message_minutes_before_first_slot` before the first slot."""
+    """When the arm message goes out: at `arm_message_at` (local) when set and before the first slot, else
+    `arm_message_minutes_before_first_slot` before the first slot."""
     first = first_slot_at(plan_slots(settings.app, day))
     if first is None:
         return None
+    fixed = settings.app.arm_message_at
+    if fixed is not None:
+        at = datetime.combine(day, fixed, tzinfo=settings.app.tz)
+        if at < first:
+            return at
     return first - timedelta(minutes=settings.app.arm_message_minutes_before_first_slot)
 
 
