@@ -231,6 +231,9 @@ class GeminiConfig(_Strict):
     # Fallback only (2026-12-04): the blind whole-VOD skim runs only when the crowd (viewer clips + chat spikes) gives
     # fewer than this many candidates, e.g. a VOD whose chat was not recorded. 0 = always skim.
     skim_fallback_below: int = Field(default=5, ge=0, le=100)
+    # The final score a watched moment needs, when higher than the moment profile's `gates.min_score` (0 = the
+    # profile's bar). Carson (2026-12-04): only strong moments reach review.
+    min_score: float = Field(default=0, ge=0, le=100)
     # Overload handling (2026-11-30, after the source-2 dry run hung for 30 h on a server Retry-After inside the SDK's
     # own retries). The SDK never retries; only GeminiClient does, within these limits. One stuck call never holds a
     # night: every call, every candidate and the watch stage have a hard limit.

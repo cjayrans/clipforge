@@ -100,6 +100,11 @@ class FinderRun:
         return "; ".join(parts)
 
 
+def min_score(configured: float, profile_bar: float) -> float:
+    """The bar a watched moment's final score must reach: the higher of config `gemini.min_score` and the profile's."""
+    return max(configured, profile_bar)
+
+
 def prompt_tag() -> str:
     return prompt_version_tag(load_prompt(WATCH_PROMPT), load_prompt(SKIM_PROMPT))
 
@@ -135,7 +140,7 @@ def to_candidate(
         GateResult(name="skip_rules", passed=True, detail=", ".join(w.penalties) or "none"),
         GateResult(name="content", passed=True, detail="trigger and payoff visible"),
         GateResult(name="window", passed=True, detail=w.cut.note or f"{w.cut.length_s:.1f}s"),
-        GateResult(name="min_score", passed=True, detail=f"{final:.0f} >= {profile.gates.min_score:g}"),
+        GateResult(name="min_score", passed=True, detail=f"{final:.0f} >= gate"),
     ]
     reason = f"{v.what_happens} {v.reason}".strip()
     return Candidate(
@@ -313,11 +318,12 @@ def find_moments(
     run.stage_s["watch"] = time.monotonic() - t0
 
     kept: list[Watched] = []
+    bar = min_score(client.app.gemini.min_score, profile.gates.min_score)
     for w in run.watched:
         if w.watched_score is None:
             continue
-        if run.final(w) < profile.gates.min_score:
-            w.dropped = f"min_score: {run.final(w):.0f} < {profile.gates.min_score:g}"
+        if run.final(w) < bar:
+            w.dropped = f"min_score: {run.final(w):.0f} < {bar:g}"
             continue
         kept.append(w)
     kept.sort(key=lambda w: (-run.final(w), -(w.watched_score or 0), w.cut.start_s if w.cut else 0))
