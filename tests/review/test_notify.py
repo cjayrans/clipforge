@@ -127,3 +127,55 @@ async def test_run_sync_refuses_inside_a_running_loop() -> None:
     with pytest.raises(RuntimeError, match="running event loop"):
         run_sync(coro())
     await asyncio.sleep(0)
+
+
+async def test_a_timeout_is_retried_and_the_message_still_goes_out() -> None:
+    waits: list[float] = []
+
+    async def sleep(s: float) -> None:
+        waits.append(s)
+
+    notifier = TelegramNotifier(TOKEN, 7, sleep=sleep)
+    with respx.mock() as router:
+        route = router.post(f"{API}/sendMessage").mock(side_effect=[httpx.ReadTimeout("slow"), ok(12)])
+        assert await notifier.send_text("submit now") == 12
+    assert route.call_count == 2
+    assert waits == [2.0]
+
+
+async def test_flood_control_waits_as_told_then_retries() -> None:
+    waits: list[float] = []
+
+    async def sleep(s: float) -> None:
+        waits.append(s)
+
+    flood = httpx.Response(429, json={"ok": False, "error_code": 429, "description": "Too Many Requests",
+                                      "parameters": {"retry_after": 7}})  # fmt: skip
+    notifier = TelegramNotifier(TOKEN, 7, sleep=sleep)
+    with respx.mock() as router:
+        router.post(f"{API}/sendMessage").mock(side_effect=[flood, ok(13)])
+        assert await notifier.send_text("hi") == 13
+    assert waits == [7.0]
+
+
+async def test_a_persistent_timeout_fails_after_three_attempts_without_the_token() -> None:
+    async def sleep(_s: float) -> None:
+        return None
+
+    notifier = TelegramNotifier(TOKEN, 7, sleep=sleep)
+    with respx.mock() as router:
+        route = router.post(f"{API}/sendMessage").mock(side_effect=httpx.ReadTimeout("slow"))
+        with pytest.raises(NotifyError, match="TimedOut") as info:
+            await notifier.send_text("hi")
+    assert route.call_count == 3
+    assert TOKEN not in str(info.value)
+
+
+async def test_a_bad_request_is_not_retried() -> None:
+    bad = httpx.Response(400, json={"ok": False, "error_code": 400, "description": "Bad Request: chat not found"})
+    notifier = TelegramNotifier(TOKEN, 7)
+    with respx.mock() as router:
+        route = router.post(f"{API}/sendMessage").mock(return_value=bad)
+        with pytest.raises(NotifyError):
+            await notifier.send_text("hi")
+    assert route.call_count == 1
