@@ -304,7 +304,7 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
 | purge_sources | 03:30 daily |
 | backup_db | 04:00 daily |
 | youtube_views | 12:00 daily |
-| arm_message | every 60 s; sends once per evening between `first slot − arm_message_minutes_before_first_slot` and the first slot (a failed send is retried) |
+| arm_message | every 60 s; sends once per evening between its send time (`arm_message_at`, local, when set and before the first slot; else `first slot − arm_message_minutes_before_first_slot`) and the first slot (a failed send is retried) |
 | slot_dispatcher | every 30 s |
 | url_poller | every 30 s |
 | submit_reminders | every 60 s |
