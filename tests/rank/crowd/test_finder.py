@@ -149,3 +149,11 @@ def test_min_score_gate_runs_on_the_blend(tmp_path: Path, ledger: sessionmaker[S
     assert [c.score for c in result.candidates] == [46]
     tiny = next(w for w in run.watched if w.candidate.start_s == 900)
     assert tiny.dropped == "min_score: 10 < 40"
+
+
+def test_config_min_score_raises_the_bar_never_lowers_it() -> None:
+    from clipforge.rank.crowd.finder import min_score
+
+    assert min_score(0, 40) == 40  # default: the profile's bar
+    assert min_score(75, 40) == 75  # Carson's higher bar wins
+    assert min_score(30, 40) == 40  # config can never lower the profile's bar
