@@ -208,6 +208,17 @@ class ChatConfig(_Strict):
     )
 
 
+class AssistantConfig(_Strict):
+    """Ask Clipforge (review/assistant.py): Carson types a question in the Telegram chat and gets a short answer from
+    a guide plus a read-only snapshot of the system. Answers only; it changes nothing (2026-12-06)."""
+
+    enabled: bool = True
+    model: str = "claude-sonnet-5-5"
+    max_questions_per_day: int = Field(default=40, ge=0)
+    daily_cap_usd: float = Field(default=1.0, ge=0)
+    max_tokens: int = Field(default=800, ge=100, le=4000)
+
+
 class GeminiConfig(_Strict):
     """finder-v3: Gemini watches candidate windows (judge) and skims the whole VOD at low resolution (skim).
     Names verified against google-genai 3.6.1 and aistudio.google.com/docs on 2026-11-28 (Interactions API)."""
@@ -389,6 +400,7 @@ class AppConfig(_Strict):
     crweb: CRWebConfig = Field(default_factory=CRWebConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
     gemini: GeminiConfig = Field(default_factory=GeminiConfig)
+    assistant: AssistantConfig = Field(default_factory=AssistantConfig)
 
     @field_validator("timezone")
     @classmethod

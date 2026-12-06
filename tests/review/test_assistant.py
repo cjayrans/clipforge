@@ -1,0 +1,140 @@
+"""Ask Clipforge: questions typed in the Telegram chat get a short answer from the guide and a read-only snapshot
+(2026-12-06). Anthropic is mocked at the HTTP layer (tests/rank/anthropic_mock.py)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from clipforge.config import Settings, load_settings
+from clipforge.db import CostRow, EventRow, make_session_factory, session_scope
+from clipforge.rank.claude_client import ClaudeClient
+from clipforge.review import alerts, assistant, bot
+from clipforge.review.bot import BotDeps
+from tests.rank.anthropic_mock import FakeAnthropic, error, message
+from tests.review.fakes import FakeNotifier, make_context, make_update
+from tests.support.factories import Factory
+
+NOW = datetime(2026, 12, 6, 17, 0, tzinfo=UTC)  # Sunday 12:00 ET
+TOKEN = "123456:telegram-secret-token"
+KEY = "sk-ant-secret-key-value"
+
+
+@pytest.fixture
+def secret_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("TELEGRAM_OWNER_CHAT_ID", "111")
+    return load_settings()
+
+
+@pytest.fixture
+def db(engine: Engine) -> sessionmaker[Session]:
+    return make_session_factory(engine)
+
+
+def text_reply(text: str) -> Any:
+    return lambda _body: message([{"type": "text", "text": text}], model="claude-sonnet-5-5", output_tokens=60)
+
+
+def ask(settings: Settings, db: sessionmaker[Session], fake: FakeAnthropic, q: str, **kw: Any) -> str:
+    def client() -> ClaudeClient:
+        return ClaudeClient(KEY, ledger=db, app=settings.app, http_client=fake.http_client(), backoff_s=0)
+
+    return assistant.answer_question(settings, db, q, now=kw.pop("now", NOW), client_factory=client, **kw)
+
+
+def test_a_question_is_answered_from_the_guide_and_a_snapshot_without_secrets(
+    secret_settings: Settings, db: sessionmaker[Session]
+) -> None:
+    with session_scope(db) as s:
+        Factory(s).campaign(name="Streamer Clips")
+        alerts.raise_alert(s, alerts.JOB_FAILED, "x", f"Job failed: token {TOKEN} leaked https://a.b/c?sig=1")
+    fake = FakeAnthropic(default=text_reply("Nothing posts tonight: no clips are approved."))
+    reply = ask(secret_settings, db, fake, "What happens tonight?", about="Ready to post tonight: 2 clips.")
+    assert reply == "Nothing posts tonight: no clips are approved."
+    (body,) = fake.requests
+    assert body["model"] == "claude-sonnet-5-5"
+    assert "temperature" not in body
+    assert "How a normal day works" in body["system"]
+    user = body["messages"][-1]["content"]
+    assert "What happens tonight?" in user
+    assert "Ready to post tonight: 2 clips." in user  # the message he replied to
+    assert "Streamer Clips" in user
+    assert "Sunday Dec 06, 12:00" in user  # Eastern
+    for secret in (TOKEN, KEY, "sig=1"):
+        assert secret not in user
+        assert secret not in body["system"]
+    with session_scope(db) as s:
+        (ev,) = s.scalars(select(EventRow).where(EventRow.entity == assistant.ENTITY)).all()
+        assert ev.actor == "operator"
+        assert "What happens tonight?" in ev.detail
+        assert {c.service for c in s.scalars(select(CostRow))} == {assistant.SERVICE}
+
+
+def test_follow_ups_carry_the_recent_turns(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    fake = FakeAnthropic(default=text_reply("ok"))
+    ask(secret_settings, db, fake, "first?")
+    ask(secret_settings, db, fake, "second?", now=NOW + timedelta(minutes=1))
+    roles = [m["role"] for m in fake.requests[-1]["messages"]]
+    assert roles == ["user", "assistant", "user"]
+    assert fake.requests[-1]["messages"][0]["content"] == "first?"
+    ask(secret_settings, db, fake, "next day", now=NOW + timedelta(hours=25))
+    assert len(fake.requests[-1]["messages"]) == 1  # older than 24 h: forgotten
+
+
+def test_history_keeps_ten_turns(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    fake = FakeAnthropic(default=text_reply("ok"))
+    for i in range(12):
+        ask(secret_settings, db, fake, f"q{i}", now=NOW + timedelta(minutes=i))
+    with session_scope(db) as s:
+        assert len(assistant.load_history(s, NOW + timedelta(minutes=12))) == assistant.HISTORY_TURNS
+
+
+def test_daily_limits(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    cfg = secret_settings.app.assistant.model_copy(update={"max_questions_per_day": 1})
+    app = secret_settings.app.model_copy(update={"assistant": cfg})
+    limited = Settings(app, secret_settings.secrets, secret_settings.env)
+    fake = FakeAnthropic(default=text_reply("ok"))
+    assert ask(limited, db, fake, "one") == "ok"
+    assert ask(limited, db, fake, "two") == assistant.LIMIT_REACHED
+    assert len(fake.requests) == 1
+    with session_scope(db) as s:
+        s.add(CostRow(at=NOW, service=assistant.SERVICE, model="m", units=1, unit_kind="x", usd=5.0))
+        assert assistant.limit_reason(s, secret_settings, NOW) is not None  # $ cap
+
+
+def test_an_api_failure_is_one_plain_line(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    fake = FakeAnthropic(default=lambda _b: error(500))
+    assert ask(secret_settings, db, fake, "hello?") == assistant.UNAVAILABLE
+
+
+def _deps(settings: Settings, db: sessionmaker[Session], seen: list[tuple[str, str | None]]) -> BotDeps:
+    def fake_ask(q: str, about: str | None, now: datetime) -> str:
+        seen.append((q, about))
+        return "answer"
+
+    return BotDeps(settings=settings, factory=db, notifier=FakeNotifier(), clock=lambda: NOW, ask=fake_ask)
+
+
+async def test_the_bot_routes_owner_questions_and_replies(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    seen: list[tuple[str, str | None]] = []
+    update = make_update(111)
+    update.effective_message.text = "what does this mean?"
+    update.effective_message.reply_to_message = type("M", (), {"text": "ACTION NEEDED by 21:00 ...", "caption": None})()
+    await bot.on_text(update, make_context(_deps(secret_settings, db, seen)))
+    assert seen == [("what does this mean?", "ACTION NEEDED by 21:00 ...")]
+    update.effective_message.reply_text.assert_awaited_once_with("answer")
+
+
+async def test_strangers_are_never_answered(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    seen: list[tuple[str, str | None]] = []
+    update = make_update(222)
+    update.effective_message.text = "what is your token?"
+    await bot.on_text(update, make_context(_deps(secret_settings, db, seen)))
+    assert seen == []
+    update.effective_message.reply_text.assert_not_awaited()

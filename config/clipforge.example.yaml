@@ -149,3 +149,10 @@ gemini:
   watch_stage_limit_s: 3600
   fallback_model: gemini-3.6-flash   # never a Flash-Lite model (they only skim)
   fallback_after_overloads: 2
+
+assistant:                     # Ask Clipforge: type a question in the Telegram chat (answers only, changes nothing)
+  enabled: true
+  model: claude-sonnet-5-5
+  max_questions_per_day: 40
+  daily_cap_usd: 1.00
+  max_tokens: 800

@@ -98,7 +98,7 @@ class ClaudeClient:
 
     # ----------------------------------------------------------------------------------------------
 
-    def _create(self, **params: Any) -> tuple[anthropic.types.Message, int]:
+    def _create(self, service: str = SERVICE, **params: Any) -> tuple[anthropic.types.Message, int]:
         from clipforge.ingest import watchdog
 
         watchdog.check()  # StageTimeout when the rank/copy stage used its active-time ceiling
@@ -116,17 +116,17 @@ class ClaudeClient:
                 if attempts > 1:
                     log.warning("anthropic retry %d/%d for %s", attempts, self.max_attempts, params.get("model"))
                 message = self._sdk.messages.create(**params)
-        self._record(params["model"], message)
+        self._record(params["model"], message, service)
         return message, attempts
 
-    def _record(self, model: str, message: anthropic.types.Message) -> None:
+    def _record(self, model: str, message: anthropic.types.Message, service: str = SERVICE) -> None:
         # Priced by the model we asked for (config.prices is keyed by it). Thinking tokens are billed as output and
         # are included in output_tokens. Prompt caching is not used, so there are no cache tokens to price.
         # Committed immediately in a separate transaction (see __init__).
         usage = message.usage
         with session_scope(self.ledger) as s:
-            costs.record(s, self.app, SERVICE, model, usage.input_tokens, "input_tokens")
-            costs.record(s, self.app, SERVICE, model, usage.output_tokens, "output_tokens")
+            costs.record(s, self.app, service, model, usage.input_tokens, "input_tokens")
+            costs.record(s, self.app, service, model, usage.output_tokens, "output_tokens")
 
     @staticmethod
     def _check_stop(message: anthropic.types.Message) -> None:
@@ -190,6 +190,33 @@ class ClaudeClient:
             if block.type == "tool_use" and block.name == tool_name:
                 return self._result(message, block.input, attempts)
         raise RankError(f"model did not call {tool_name} (stop_reason={message.stop_reason})")
+
+    def answer(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        max_tokens: int = 800,
+        service: str = SERVICE,
+    ) -> LLMResult:
+        """One plain-text reply (Ask Clipforge). `messages` alternate user/assistant and end with the user's turn.
+        Same guard, retries and cost record as every call; `service` names the cost rows (for a daily cap)."""
+        message, attempts = self._create(
+            service,
+            model=model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[dict(m) for m in messages],
+        )
+        if message.stop_reason == "refusal":
+            self._check_stop(message)
+        text = "".join(block.text for block in message.content if block.type == "text").strip()
+        if not text:
+            raise RankError(f"model returned no text (stop_reason={message.stop_reason})")
+        if message.stop_reason == "max_tokens":
+            text += " …"
+        return self._result(message, text, attempts)
 
     def json_output(
         self,
