@@ -55,6 +55,10 @@ class SubmitBlocked(RuntimeError):
 BLOCK_WORDS = ("budget", "paused", "ended", "closed", "no longer", "not accepting", "full", "limit")
 
 
+NO_REASON = "the Submit clip button is greyed out"
+OUT_OF_BUDGET = ("out of budget", "no budget", "budget is spent", "budget spent", "budget exhausted", "budget reached")
+
+
 def block_reason(main_text: str) -> str:
     """The first line of the page that explains why submitting is off, else a plain fallback."""
     lines = [x.strip() for x in main_text.splitlines() if len(x.strip()) > 20]  # sentences, not status chips
@@ -62,7 +66,7 @@ def block_reason(main_text: str) -> str:
         for line in lines:
             if word in line.lower():
                 return line.split(". ")[0].rstrip(".")[:160]
-    return "the Submit clip button is greyed out"
+    return NO_REASON
 
 
 class Locator(Protocol):
@@ -258,7 +262,11 @@ class CRSession:
         return bool(self.require(selector, what).is_enabled(timeout=self.timeout_ms))
 
     def submit_blocked(self) -> str | None:
-        """On a campaign page: why Submit is off (the page's own notice), or None when it is on."""
+        """On a campaign page: why Submit is off (the page's own notice), or None when it is on. Only on a signed-in
+        page (a signed-out page also shows Join: that is a halt, invariant 14), and only with a notice that says why
+        (a greyed-out button with no reason may be a page still loading: a halt too)."""
+        if not logged_in(self.page, self.sel):
+            raise StopAutomation("login_prompt", "the campaign page is not signed in")
         if not self.present(self.sel.submit_open) and self.present(self.sel.join_button):
             return "not joined on Content Rewards"
         if self.enabled(self.sel.submit_open, "the Submit button"):
@@ -267,7 +275,10 @@ class CRSession:
             text = self.text(self.sel.brief_container, "the campaign page")
         except StopAutomation:
             text = ""
-        return block_reason(text)
+        reason = block_reason(text)
+        if reason == NO_REASON:
+            raise StopAutomation("unexpected_page", "Submit clip is greyed out and the page says no reason")
+        return reason
 
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)

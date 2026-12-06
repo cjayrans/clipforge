@@ -43,7 +43,7 @@ def test_an_open_campaign_is_read_once_per_window_without_clicks(
     db: sessionmaker[Session],  # noqa: F811
 ) -> None:
     cid = _waiting(db)
-    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "main": "Joined"})})
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": "", "main": "Joined"})})
     assert preflight.run_preflight(on, db, browser=browser(on, db, page), now=EVENING) == 1
     assert preflight.run_preflight(on, db, browser=browser(on, db, page), now=EVENING + timedelta(minutes=3)) == 0
     assert all(kind == "goto" for kind, _ in page.actions)
@@ -58,7 +58,9 @@ def test_a_campaign_out_of_budget_is_closed_before_anything_posts(
 ) -> None:
     cid = _waiting(db)
     text = "Joined · Paused\nSubmit clip\nThis campaign is out of budget. Scheduled payouts still go out."
-    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "main": text}, disabled={"text=Submit"})})
+    page = FakePage(
+        {CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": "", "main": text}, disabled={"text=Submit"})}
+    )
     assert preflight.run_preflight(on, db, browser=browser(on, db, page), now=EVENING) == 1
     with session_scope(db) as s:
         assert halted(s) is None  # a campaign stop, not a halt
@@ -70,7 +72,9 @@ def test_a_campaign_out_of_budget_is_closed_before_anything_posts(
 
 def test_a_campaign_not_joined_is_paused(on: Settings, db: sessionmaker[Session]) -> None:  # noqa: F811
     cid = _waiting(db)
-    page = FakePage({CAMP: Screen(CAMP, elements={"text=Join Campaign": "", "main": "Join this campaign"})})
+    page = FakePage(
+        {CAMP: Screen(CAMP, elements={"text=Join Campaign": "", "text=Earnings": "", "main": "Join this campaign"})}
+    )
     assert preflight.run_preflight(on, db, browser=browser(on, db, page), now=EVENING) == 1
     with session_scope(db) as s:
         assert s.get(CampaignRow, cid).status is CampaignStatus.PAUSED  # type: ignore[union-attr]

@@ -163,7 +163,7 @@ def _live_post(
 
 
 SUBMIT_SCREENS = {
-    CAMP: Screen(CAMP, elements={"text=Submit": ""}, clicks={"text=Submit": "form"}),
+    CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": ""}, clicks={"text=Submit": "form"}),
     "form": Screen(
         CAMP, elements={"input[type='url']": "", "button[type='submit']": ""}, clicks={"button[type='submit']": "done"}
     ),
@@ -196,7 +196,7 @@ def test_submit_ticks_the_requirements_box_and_counts_the_closed_form_as_done(
     with session_scope(db) as s:
         sub_id = _live_post(Factory(s)).id
     screens = {
-        CAMP: Screen(CAMP, elements={"text=Submit": ""}, clicks={"text=Submit": "form"}),
+        CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": ""}, clicks={"text=Submit": "form"}),
         "form": Screen(CAMP, elements={"input[type='url']": "", "box": "", "button[type='submit']": ""},
                        clicks={"button[type='submit']": "closed"}),
         "closed": Screen(CAMP, elements={"text=Submit": ""}),
@@ -239,7 +239,8 @@ def test_a_greyed_out_submit_button_closes_only_that_campaign(on: Settings, db: 
     with session_scope(db) as s:
         sub_id = _live_post(Factory(s)).id
     notice = "This campaign is out of budget. Scheduled payouts still go out."
-    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "main": f"Joined\nSubmit clip\n{notice}"},
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": "",
+                                                  "main": f"Joined\nSubmit clip\n{notice}"},
                                   disabled={"text=Submit"})})  # fmt: skip
     assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
     assert all(kind != "click" for kind, _ in page.actions)
@@ -319,3 +320,57 @@ def test_any_browser_error_halts_like_a_stop(on: Settings, db: sessionmaker[Sess
         join()
     assert alert_kinds(db) == ["cr_automation_halted"]
     assert "halted" in (browser(on, db, page).usable() or "")
+
+
+def test_a_signed_out_campaign_page_halts_and_never_closes_the_campaign(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    """Invariant 14: a signed-out page also shows Join Campaign; that is a halt, not "not joined"."""
+    from clipforge.crweb.browser import halted
+    from clipforge.db import CampaignRow
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(db) as s:
+        sub_id = _live_post(Factory(s)).id
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Join Campaign": "", "main": "Join this campaign"})})
+    assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
+    with session_scope(db) as s:
+        assert halted(s) is not None
+        sub = s.get(SubmissionRow, sub_id)
+        assert sub is not None
+        assert sub.state is SubmissionState.AWAITING
+        assert s.get(CampaignRow, sub.campaign_id).status is CampaignStatus.ACTIVE  # type: ignore[union-attr]
+
+
+def test_a_greyed_out_button_without_a_reason_halts(on: Settings, db: sessionmaker[Session]) -> None:
+    """No notice on the page (maybe still loading): never guess a campaign is closed."""
+    from clipforge.crweb.browser import halted
+
+    with session_scope(db) as s:
+        _live_post(Factory(s))
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "text=Earnings": "", "main": "Joined"},
+                                  disabled={"text=Submit"})})  # fmt: skip
+    submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2))
+    with session_scope(db) as s:
+        assert halted(s) is not None
+
+
+@pytest.mark.parametrize("status", ["paused", "drained"])
+def test_block_campaign_leaves_a_stopped_campaign_alone(on: Settings, db: sessionmaker[Session], status: str) -> None:
+    """Invariant 16: automation never touches a campaign the operator (or anything) already stopped."""
+    from clipforge.crweb.submit import block_campaign
+    from clipforge.db import CampaignRow
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(db) as s:
+        sub = _live_post(Factory(s))
+        camp = s.get(CampaignRow, sub.campaign_id)
+        assert camp is not None
+        camp.status = CampaignStatus(status)
+        cid, sub_id = camp.id, sub.id
+    with session_scope(db) as s:
+        block_campaign(s, on, cid, "This campaign is out of budget")
+    with session_scope(db) as s:
+        assert s.get(CampaignRow, cid).status is CampaignStatus(status)  # type: ignore[union-attr]
+        assert s.get(SubmissionRow, sub_id).state is SubmissionState.AWAITING  # type: ignore[union-attr]
+        assert not s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()

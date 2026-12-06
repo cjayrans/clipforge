@@ -22,6 +22,7 @@ from clipforge.crweb import pace
 from clipforge.crweb.browser import Browser, StopAutomation
 from clipforge.crweb.submit import block_campaign
 from clipforge.db import CampaignRow, CandidateRow, ClipRow, SourceRow, session_scope, utcnow
+from clipforge.publish.dispatcher import submission_page_problem
 from clipforge.publish.slots import first_slot_at, plan_slots
 from clipforge.review.evening import arm_time, local_day
 from clipforge.review.service import get_flag, set_flag
@@ -60,7 +61,10 @@ def campaigns_waiting(session: Session) -> list[CampaignRow]:
     return [
         r
         for r in rows
-        if r is not None and r.status is CampaignStatus.ACTIVE and hosted_on(r.submission_url) == "contentrewards"
+        if r is not None
+        and r.status is CampaignStatus.ACTIVE
+        and hosted_on(r.submission_url) == "contentrewards"
+        and submission_page_problem(r.submission_url) is None  # a directory link has no Submit button to read
     ]
 
 

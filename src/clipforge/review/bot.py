@@ -239,7 +239,7 @@ async def _approve(deps: BotDeps, parts: list[str], message_id: int | None) -> O
     stamp = keyboards.int_part(parts, 1)
     with session_scope(deps.factory) as session:
         approve_clip(session, clip_id, stamp=stamp, now=deps.clock(), message_id=message_id)
-    return Outcome("Approved", reply="Approved. It posts at the next free evening slot.")
+    return Outcome("Approved", reply="Approved. It posts at the next free evening slot once you tap Post tonight.")
 
 
 async def _reject_menu(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
 from clipforge.crweb import pace
-from clipforge.crweb.browser import Browser, Selectors, StopAutomation, SubmitBlocked
+from clipforge.crweb.browser import OUT_OF_BUDGET, Browser, Selectors, StopAutomation, SubmitBlocked
 from clipforge.db import CampaignRow, CRActionRow, PostRow, SubmissionRow, session_scope, transition, utcnow
 from clipforge.ingest import registry
 from clipforge.review import alerts
@@ -149,7 +149,8 @@ def block_campaign(session: Session, settings: Settings, campaign_id: int, reaso
     camp = session.get(CampaignRow, campaign_id)
     if camp is None or camp.status is not CampaignStatus.ACTIVE:
         return
-    status = CampaignStatus.DRAINED if "budget" in reason.lower() else CampaignStatus.PAUSED
+    drained = any(p in reason.lower() for p in OUT_OF_BUDGET)
+    status = CampaignStatus.DRAINED if drained else CampaignStatus.PAUSED
     registry.set_campaign_status(
         session, settings, campaign_id, status, actor="system", detail=f"Content Rewards: {reason}"
     )
@@ -164,5 +165,6 @@ def block_campaign(session: Session, settings: Settings, campaign_id: int, reaso
     alerts.raise_alert(
         session, alerts.CAMPAIGN_CLOSED, f"campaign:{campaign_id}",
         f"{camp.name}: Content Rewards stopped taking clips ({reason}). "
-        "Its clips are cancelled and nothing more is posted for it. Nothing for you to do.",
+        + ("Its clips are cancelled" if drained else "Its clips are on hold")
+        + " and nothing is posted for it. Nothing for you to do.",
     )  # fmt: skip
