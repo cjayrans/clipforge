@@ -221,6 +221,13 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
 `compliance.assert_render_manifest`.
 
 ### 4.6 review (Telegram bot)
+
+Ask Clipforge (`review/assistant.py`, 2026-12-06): a plain owner message that is not an open reconcile amount goes
+to `answer_question`. It builds a read-only snapshot from the database (Eastern time, secrets scrubbed, alert text
+one line, URL query strings removed), adds the replied-to bot message and the last 10 turns of the past 24 h
+(`flags.assistant_history`), and calls `ClaudeClient.answer` (Sonnet, plain text, costs service `assistant`). One
+`events` row per question (entity `assistant`). Daily question and $ caps; the monthly cap applies as for every
+call. It never changes state.
 - `python-telegram-bot` v21 Application, long polling; every handler first checks `chat_id == TELEGRAM_OWNER_CHAT_ID`.
 - Preview: `send_video` (≤ 50 MB; else a 480p proxy rendered for preview) with caption: campaign, score, hook,
   platforms, duration. Inline keyboard: Approve / Reject (reason menu: off-brief, boring, bad crop, bad captions,

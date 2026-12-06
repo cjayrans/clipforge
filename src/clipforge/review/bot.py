@@ -37,6 +37,7 @@ from clipforge.db import make_engine, make_session_factory, session_scope
 from clipforge.db.migrate import upgrade
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, submission_for
 from clipforge.review import keyboards
+from clipforge.review.assistant import make_asker
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
 from clipforge.review.discovery import send_pending_confirmations, send_pending_join_buttons
 from clipforge.review.evening import (
@@ -87,6 +88,8 @@ class BotDeps:
     notifier: Notifier
     hooks: ReviewHooks = field(default_factory=ReviewHooks)
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    # Ask Clipforge (review/assistant.py): (question, the bot message he replied to, now) -> reply. Blocking.
+    ask: Callable[[str, str | None, datetime], str] | None = None
 
 
 @dataclass
@@ -143,7 +146,11 @@ async def _reply(update: Update, text: str) -> None:
 
 @owner_only
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _reply(update, "/status  /queue  /skip  /costs  /reconcile  /posturl <post id> <link>  /brief <id> <brief>")
+    await _reply(
+        update,
+        "Questions? Just type them here, or reply to any of my messages and ask about it.\n"
+        "Commands (optional): /status  /queue  /skip  /costs  /reconcile",
+    )
 
 
 @owner_only
@@ -449,9 +456,26 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text(exc.message)
         return
     if saved is None:
-        return  # no open question: ignore chatter
+        await _ask(deps, update, context, text)  # no open "$ amount" question: it's a question for the assistant
+        return
     prompt, markup = _next_prompt(deps)
     await message.reply_text(f"{saved}\n\n{prompt}", reply_markup=markup)
+
+
+async def _ask(deps: BotDeps, update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    """Ask Clipforge: answer a question in the chat. The message he replied to (if any) is what he asks about."""
+    message = update.effective_message
+    if deps.ask is None or message is None:
+        return
+    replied = getattr(message, "reply_to_message", None)
+    about = (getattr(replied, "text", None) or getattr(replied, "caption", None)) if replied is not None else None
+    chat = update.effective_chat
+    bot = getattr(context, "bot", None)
+    if bot is not None and chat is not None:
+        with contextlib.suppress(Exception):  # "typing..." is a nicety
+            await bot.send_chat_action(chat_id=chat.id, action="typing")
+    reply = await asyncio.to_thread(deps.ask, text, about, deps.clock())
+    await message.reply_text(reply[:4000])
 
 
 # --------------------------------------------------------------------------------------------------
@@ -546,6 +570,7 @@ def build_application(
         factory=factory,
         notifier=notifier or notifier_from_settings(settings),
         hooks=hooks or ReviewHooks(),
+        ask=make_asker(settings, factory) if settings.app.assistant.enabled else None,
     )
     register_handlers(app)
     return app

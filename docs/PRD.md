@@ -59,6 +59,12 @@ candidates → QA → send previews to Telegram. Stop early once `nightly_candid
    private) get no message.
 5. 35 minutes after the last slot: one result line ("Tonight: 2 clips posted. Submitted to Content Rewards: 6 of 6.").
 
+### 4.3a Ask Clipforge (any time)
+Carson can type a question in the Clipforge Telegram chat, or reply to any bot message and ask about it. The bot
+answers in a few plain lines from a guide (`prompts/assistant.md`) and a read-only snapshot of the system (tonight,
+clips, campaigns, last campaign check, recent problems), in Eastern time. It answers only and changes nothing; when
+it can't tell, it says to ask Claude Code. Limits: `assistant.max_questions_per_day`, `assistant.daily_cap_usd`.
+
 ### 4.4 Saturday: reconcile (operator, ~30 min)
 `/reconcile` in the bot walks through open submissions: status buttons (Approved / Rejected / Pending / Paid) and an
 optional earnings reply. CSV alternative: `make export-reconcile` → edit → `make import-reconcile`.
