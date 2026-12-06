@@ -62,8 +62,10 @@ candidates → QA → send previews to Telegram. Stop early once `nightly_candid
 ### 4.3a Ask Clipforge (any time)
 Carson can type a question in the Clipforge Telegram chat, or reply to any bot message and ask about it. The bot
 answers in a few plain lines from a guide (`prompts/assistant.md`) and a read-only snapshot of the system (tonight,
-clips, campaigns, last campaign check, recent problems), in Eastern time. It answers only and changes nothing; when
-it can't tell, it says to ask Claude Code. Limits: `assistant.max_questions_per_day`, `assistant.daily_cap_usd`.
+clips, campaigns, last campaign check, recent problems), in Eastern time. When he asks for something it can do (post or skip
+tonight; approve, reject, new hook or shorter for a clip; mark submitted; save a post link; check for new campaigns;
+join one; pause or resume a campaign he paused) it proposes it with a Confirm button, and only his tap runs it
+(`review/actions.py`, the same code as the buttons). When it can't tell, it says to ask Claude Code. Limits: `assistant.max_questions_per_day`, `assistant.daily_cap_usd`.
 
 ### 4.4 Saturday: reconcile (operator, ~30 min)
 `/reconcile` in the bot walks through open submissions: status buttons (Approved / Rejected / Pending / Paid) and an

@@ -824,9 +824,15 @@ class PaceCounts(NamedTuple):
     seconds_since_last_action: float | None
 
 
+# Invariant 15 caps (Carson, 2026-12-06: "3 a day, 10 a week"). Config can only be stricter.
+MAX_JOINS_PER_DAY = 3
+MAX_JOINS_PER_WEEK = 10
+
+
 def assert_pace(kind: str, counts: PaceCounts, *, max_per_night: int, max_per_week: int, min_spacing_s: float) -> None:
-    """Invariant 15: at most 1 join a night and 3 a week (config may be stricter, never looser), actions spaced out."""
-    nightly, weekly = min(max_per_night, 1), min(max_per_week, 3)
+    """Invariant 15: at most 3 joins a day and 10 a week (Carson, 2026-12-06; was 1 and 3), config may be stricter,
+    never looser; actions spaced out."""
+    nightly, weekly = min(max_per_night, MAX_JOINS_PER_DAY), min(max_per_week, MAX_JOINS_PER_WEEK)
     if kind == "join":
         if counts.joins_tonight >= nightly:
             raise ComplianceError(15, f"already {counts.joins_tonight} join(s) tonight (max {nightly})")

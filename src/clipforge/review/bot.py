@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import wraps
+from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 from telegram import InlineKeyboardMarkup, Update
@@ -33,11 +34,12 @@ from telegram.ext import (
 
 from clipforge import heartbeat
 from clipforge.config import Settings
+from clipforge.crweb.ops import make_joiner, make_rechecker
 from clipforge.db import make_engine, make_session_factory, session_scope
 from clipforge.db.migrate import upgrade
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, submission_for
-from clipforge.review import keyboards
-from clipforge.review.assistant import make_asker
+from clipforge.review import actions, keyboards
+from clipforge.review.assistant import Answer, make_asker
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
 from clipforge.review.discovery import send_pending_confirmations, send_pending_join_buttons
 from clipforge.review.evening import (
@@ -89,7 +91,9 @@ class BotDeps:
     hooks: ReviewHooks = field(default_factory=ReviewHooks)
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     # Ask Clipforge (review/assistant.py): (question, the bot message he replied to, now) -> reply. Blocking.
-    ask: Callable[[str, str | None, datetime], str] | None = None
+    ask: Callable[[str, str | None, datetime], Answer] | None = None
+    joiner_factory: Callable[[], Any] | None = None  # actions: join / check campaigns (paced browser)
+    rechecker_factory: Callable[[], Any] | None = None
 
 
 @dataclass
@@ -474,8 +478,60 @@ async def _ask(deps: BotDeps, update: Update, context: ContextTypes.DEFAULT_TYPE
     if bot is not None and chat is not None:
         with contextlib.suppress(Exception):  # "typing..." is a nicety
             await bot.send_chat_action(chat_id=chat.id, action="typing")
-    reply = await asyncio.to_thread(deps.ask, text, about, deps.clock())
-    await message.reply_text(reply[:4000])
+    answer = await asyncio.to_thread(deps.ask, text, about, deps.clock())
+    if answer.action is None:
+        await message.reply_text(answer.reply[:4000])
+        return
+    with session_scope(deps.factory) as session:
+        nonce = actions.store_pending(session, answer.action, deps.clock())
+    await message.reply_text(
+        f"{answer.reply[:3500]}\n\nConfirm: {answer.action.summary}", reply_markup=keyboards.action_keyboard(nonce)
+    )
+
+
+SLOW_ACTIONS = frozenset({"check_campaigns", "join_campaign", "new_hook", "shorter"})
+
+
+def _runtime(deps: BotDeps) -> actions.Runtime:
+    return actions.Runtime(
+        settings=deps.settings, factory=deps.factory, clock=deps.clock, new_hook=deps.hooks.new_hook,
+        shorter=deps.hooks.shorter, joiner_factory=deps.joiner_factory, rechecker_factory=deps.rechecker_factory,
+    )  # fmt: skip
+
+
+async def _action_ok(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    """Carson tapped Confirm: run the proposed action (a human action, actor operator)."""
+    with session_scope(deps.factory) as session:
+        action = actions.take_pending(session, keyboards.int_part(parts), deps.clock())
+    if action.kind not in SLOW_ACTIONS:
+        return Outcome("Done", reply=await actions.execute(_runtime(deps), action))
+
+    async def run() -> None:
+        try:
+            text = await actions.execute(_runtime(deps), action)
+        except StaleAction as exc:
+            text = str(exc)
+        except Exception:  # noqa: BLE001 - tell him plainly; details in the log
+            log.exception("action %s failed", action.kind)
+            text = "That didn't work. Ask Claude Code at the laptop."
+        with contextlib.suppress(Exception):
+            await deps.notifier.send_text(text)
+
+    task = asyncio.get_running_loop().create_task(run())
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+    return Outcome("On it", reply="On it. This can take a few minutes; I'll message you when it's done.")
+
+
+async def _action_no(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    with session_scope(deps.factory) as session:
+        actions.cancel_pending(session)
+    return Outcome("Cancelled", reply="OK, nothing done.")
+
+
+_BACKGROUND: set[asyncio.Task[None]] = set()
+ACTION_HANDLERS[keyboards.ACTION_OK] = _action_ok
+ACTION_HANDLERS[keyboards.ACTION_NO] = _action_no
 
 
 # --------------------------------------------------------------------------------------------------
@@ -571,6 +627,8 @@ def build_application(
         notifier=notifier or notifier_from_settings(settings),
         hooks=hooks or ReviewHooks(),
         ask=make_asker(settings, factory) if settings.app.assistant.enabled else None,
+        joiner_factory=lambda: make_joiner(settings, factory),
+        rechecker_factory=lambda: make_rechecker(settings, factory),
     )
     register_handlers(app)
     return app

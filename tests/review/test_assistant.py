@@ -15,7 +15,7 @@ from clipforge.db import CostRow, EventRow, make_session_factory, session_scope
 from clipforge.rank.claude_client import ClaudeClient
 from clipforge.review import alerts, assistant, bot
 from clipforge.review.bot import BotDeps
-from tests.rank.anthropic_mock import FakeAnthropic, error, message
+from tests.rank.anthropic_mock import FakeAnthropic, error, json_text
 from tests.review.fakes import FakeNotifier, make_context, make_update
 from tests.support.factories import Factory
 
@@ -37,11 +37,11 @@ def db(engine: Engine) -> sessionmaker[Session]:
     return make_session_factory(engine)
 
 
-def text_reply(text: str) -> Any:
-    return lambda _body: message([{"type": "text", "text": text}], model="claude-sonnet-5-5", output_tokens=60)
+def text_reply(text: str, action: dict[str, Any] | None = None) -> Any:
+    return lambda _body: json_text({"reply": text, "action": action}, output_tokens=60)
 
 
-def ask(settings: Settings, db: sessionmaker[Session], fake: FakeAnthropic, q: str, **kw: Any) -> str:
+def ask(settings: Settings, db: sessionmaker[Session], fake: FakeAnthropic, q: str, **kw: Any) -> assistant.Answer:
     def client() -> ClaudeClient:
         return ClaudeClient(KEY, ledger=db, app=settings.app, http_client=fake.http_client(), backoff_s=0)
 
@@ -56,11 +56,14 @@ def test_a_question_is_answered_from_the_guide_and_a_snapshot_without_secrets(
         alerts.raise_alert(s, alerts.JOB_FAILED, "x", f"Job failed: token {TOKEN} leaked https://a.b/c?sig=1")
     fake = FakeAnthropic(default=text_reply("Nothing posts tonight: no clips are approved."))
     reply = ask(secret_settings, db, fake, "What happens tonight?", about="Ready to post tonight: 2 clips.")
-    assert reply == "Nothing posts tonight: no clips are approved."
+    assert reply == assistant.Answer("Nothing posts tonight: no clips are approved.")
     (body,) = fake.requests
     assert body["model"] == "claude-sonnet-5-5"
     assert "temperature" not in body
-    assert body["output_config"] == {"effort": "low"}  # Sonnet thinks by default; a chat answer needs little
+    assert body["output_config"]["effort"] == "low"
+    assert (
+        body["output_config"]["format"]["type"] == "json_schema"
+    )  # Sonnet thinks by default; a chat answer needs little
     assert "How a normal day works" in body["system"]
     user = body["messages"][-1]["content"]
     assert "What happens tonight?" in user
@@ -101,8 +104,8 @@ def test_daily_limits(secret_settings: Settings, db: sessionmaker[Session]) -> N
     app = secret_settings.app.model_copy(update={"assistant": cfg})
     limited = Settings(app, secret_settings.secrets, secret_settings.env)
     fake = FakeAnthropic(default=text_reply("ok"))
-    assert ask(limited, db, fake, "one") == "ok"
-    assert ask(limited, db, fake, "two") == assistant.LIMIT_REACHED
+    assert ask(limited, db, fake, "one").reply == "ok"
+    assert ask(limited, db, fake, "two").reply == assistant.LIMIT_REACHED
     assert len(fake.requests) == 1
     with session_scope(db) as s:
         s.add(CostRow(at=NOW, service=assistant.SERVICE, model="m", units=1, unit_kind="x", usd=5.0))
@@ -111,13 +114,13 @@ def test_daily_limits(secret_settings: Settings, db: sessionmaker[Session]) -> N
 
 def test_an_api_failure_is_one_plain_line(secret_settings: Settings, db: sessionmaker[Session]) -> None:
     fake = FakeAnthropic(default=lambda _b: error(500))
-    assert ask(secret_settings, db, fake, "hello?") == assistant.UNAVAILABLE
+    assert ask(secret_settings, db, fake, "hello?").reply == assistant.UNAVAILABLE
 
 
 def _deps(settings: Settings, db: sessionmaker[Session], seen: list[tuple[str, str | None]]) -> BotDeps:
-    def fake_ask(q: str, about: str | None, now: datetime) -> str:
+    def fake_ask(q: str, about: str | None, now: datetime) -> assistant.Answer:
         seen.append((q, about))
-        return "answer"
+        return assistant.Answer("answer")
 
     return BotDeps(settings=settings, factory=db, notifier=FakeNotifier(), clock=lambda: NOW, ask=fake_ask)
 
@@ -162,7 +165,7 @@ def test_asking_changes_nothing_but_its_own_log(secret_settings: Settings, db: s
     fake = FakeAnthropic(default=text_reply(f"never repeat {KEY}"))
     reply = ask(secret_settings, db, fake, secret_q, about="see https://a.b/c?sig=zzz")
     assert counts() == before
-    assert KEY not in reply
+    assert KEY not in reply.reply
     body = fake.requests[0]["messages"][-1]["content"]
     assert KEY not in body
     assert "sig=zzz" not in body

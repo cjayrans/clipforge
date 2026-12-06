@@ -180,8 +180,8 @@ class CRWebConfig(_Strict):
     headless: bool = True
     delay_s: tuple[float, float] = (4.0, 15.0)
     nav_timeout_s: float = Field(default=30.0, gt=0, le=120)
-    max_joins_per_night: int = Field(default=1, ge=0, le=1)
-    max_joins_per_week: int = Field(default=3, ge=0, le=3)
+    max_joins_per_night: int = Field(default=3, ge=0, le=3)  # per local day (invariant 15, 2026-12-06)
+    max_joins_per_week: int = Field(default=10, ge=0, le=10)
     min_submit_spacing_s: float = Field(default=90.0, ge=30)
     submit_margin_minutes: int = Field(default=4, ge=1, le=20, description="Stop trying this long before deadline.")
 

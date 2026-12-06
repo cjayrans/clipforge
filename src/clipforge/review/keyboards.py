@@ -28,6 +28,8 @@ VOD_ADD = "va"  # moments-v2: register a proposed VOD as a source
 VOD_DISMISS = "vd"
 HAND_DONE = "hd"  # Submit-by-hand message: every open submission of the clip was submitted
 HAND_MISSED = "hm"
+ACTION_OK = "aok"  # Confirm under an action the chat assistant proposed (review/actions.py)
+ACTION_NO = "ano"
 RULES_CONFIRM = "rok"  # the operator did the one-time rule actions of a joined campaign (discover/confirm.py)
 
 ACTIONS = frozenset(
@@ -47,6 +49,8 @@ ACTIONS = frozenset(
         RULES_CONFIRM,
         HAND_DONE,
         HAND_MISSED,
+        ACTION_OK,
+        ACTION_NO,
     }  # fmt: skip
 )
 
@@ -133,6 +137,10 @@ def submit_keyboard(submission_id: int) -> InlineKeyboardMarkup:
 
 def hand_keyboard(clip_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[_btn("Done", HAND_DONE, clip_id), _btn("Couldn't", HAND_MISSED, clip_id)]])
+
+
+def action_keyboard(nonce: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[_btn("Confirm", ACTION_OK, nonce), _btn("Cancel", ACTION_NO, nonce)]])
 
 
 def reconcile_keyboard(submission_id: int) -> InlineKeyboardMarkup:

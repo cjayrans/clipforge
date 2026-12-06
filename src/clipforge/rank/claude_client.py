@@ -226,20 +226,24 @@ class ClaudeClient:
         *,
         model: str,
         system: str,
-        user: str,
+        user: str = "",
         schema: Mapping[str, Any],
         max_tokens: int = 8000,
         effort: Effort | None = None,
+        messages: Sequence[Mapping[str, Any]] | None = None,
+        service: str = SERVICE,
     ) -> LLMResult:
-        """One call whose final text is JSON matching `schema` (structured outputs; Sonnet). Returns parsed JSON."""
+        """One call whose final text is JSON matching `schema` (structured outputs; Sonnet). Returns parsed JSON.
+        `messages` (alternating turns, ending with the user's) replaces `user` for a conversation."""
         output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": dict(schema)}}
         if effort is not None:
             output_config["effort"] = effort
         message, attempts = self._create(
+            service,
             model=model,
             max_tokens=max_tokens,
             system=system,
-            messages=[{"role": "user", "content": user}],
+            messages=[dict(m) for m in messages] if messages else [{"role": "user", "content": user}],
             output_config=output_config,
         )
         self._check_stop(message)
