@@ -305,7 +305,7 @@ def answer_question(
     cfg = settings.app.assistant
     if not cfg.enabled:
         return OFF
-    question = question.strip()[:MAX_QUESTION_CHARS]
+    question = scrub(question.strip()[:MAX_QUESTION_CHARS], settings)  # a pasted secret is never stored or resent
     prompt = load_prompt("assistant")
     with session_scope(factory) as s:
         why = limit_reason(s, settings, now)
@@ -317,7 +317,9 @@ def answer_question(
     user_turn = Template(prompt.user).safe_substitute(
         now=f"{now.astimezone(settings.app.tz):%A %b %d, %H:%M}",
         snapshot=snap,
-        about=scrub((about or "(none: he did not reply to a specific message)")[:MAX_ABOUT_CHARS], settings),
+        about=alerts.redact_urls(
+            scrub((about or "(none: he did not reply to a specific message)")[:MAX_ABOUT_CHARS], settings)
+        ),
         question=question,
     )
     try:
@@ -325,7 +327,7 @@ def answer_question(
             model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn),
             max_tokens=cfg.max_tokens, service=SERVICE, effort=cfg.effort,
         )  # fmt: skip
-        reply = str(result.data).strip()
+        reply = scrub(str(result.data).strip(), settings)
     except Exception as exc:  # noqa: BLE001 - any API, cap or network problem: one plain line, logged
         log.warning("assistant could not answer: %s: %s", type(exc).__name__, exc)
         reply = UNAVAILABLE

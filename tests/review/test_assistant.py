@@ -139,3 +139,32 @@ async def test_strangers_are_never_answered(secret_settings: Settings, db: sessi
     await bot.on_text(update, make_context(_deps(secret_settings, db, seen)))
     assert seen == []
     update.effective_message.reply_text.assert_not_awaited()
+
+
+def test_asking_changes_nothing_but_its_own_log(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    """Answers only: approvals, evenings, clips, posts, submissions and campaigns are untouched."""
+    from clipforge.db import ApprovalRow, CampaignRow, ClipRow, EveningRow, PostRow, SubmissionRow
+
+    tables = (ApprovalRow, CampaignRow, ClipRow, EveningRow, PostRow, SubmissionRow)
+    with session_scope(db) as s:
+        f = Factory(s)
+        f.submission(f.post(f.clip()))
+
+    def counts() -> list[tuple[str, ...]]:
+        with session_scope(db) as s:
+            return [
+                tuple(str(r.__dict__.get("state", r.__dict__.get("status", ""))) for r in s.scalars(select(t)))
+                for t in tables
+            ]
+
+    before = counts()
+    secret_q = f"is {KEY} my key? https://x.y/z?token=abc"
+    fake = FakeAnthropic(default=text_reply(f"never repeat {KEY}"))
+    reply = ask(secret_settings, db, fake, secret_q, about="see https://a.b/c?sig=zzz")
+    assert counts() == before
+    assert KEY not in reply
+    body = fake.requests[0]["messages"][-1]["content"]
+    assert KEY not in body
+    assert "sig=zzz" not in body
+    with session_scope(db) as s:
+        assert KEY not in (assistant.load_history(s, NOW)[0]["q"])
