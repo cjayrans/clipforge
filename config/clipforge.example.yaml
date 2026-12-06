@@ -119,8 +119,8 @@ discovery:                     # nightly read of the public Content Rewards disc
 crweb:                         # browser automation, contentrewards.com only; off until `cf cr inspect` is checked
   enabled: false
   delay_s: [4, 15]
-  max_joins_per_night: 1
-  max_joins_per_week: 3
+  max_joins_per_night: 3       # per day (Carson 2026-12-06: 3 a day, 10 a week)
+  max_joins_per_week: 10
   min_submit_spacing_s: 90
   submit_margin_minutes: 4
 

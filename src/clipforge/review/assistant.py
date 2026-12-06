@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from string import Template
 from typing import Any
@@ -35,8 +36,9 @@ from clipforge.db import (
     session_scope,
 )
 from clipforge.publish.queries import lineage
+from clipforge.rank.claude_client import nullable, strict_object
 from clipforge.rank.prompts import load_prompt
-from clipforge.review import alerts
+from clipforge.review import actions, alerts
 from clipforge.review.service import get_flag, set_flag
 from clipforge.schemas import CampaignStatus, ClipState, Slot
 
@@ -123,7 +125,8 @@ def _tonight(session: Session, settings: Settings, now: datetime) -> list[str]:
     for post in session.scalars(select(PostRow).where(PostRow.created_at >= since).order_by(PostRow.id)):
         sub = session.scalar(select(SubmissionRow).where(SubmissionRow.post_id == post.id))
         lines.append(
-            f"- post on {post.platform.value} at {_at(settings, post.published_at or post.slot_at)}: "
+            f"- [post_id={post.id} clip_id={post.clip_id}] post on {post.platform.value} at "
+            f"{_at(settings, post.published_at or post.slot_at)}: "
             f"{post.state.value}{' (' + _line(post.error, 100) + ')' if post.error else ''}; "
             f"Content Rewards submission: {sub.state.value if sub else 'none'}"
             + (f" (deadline {_at(settings, sub.deadline_at)})" if sub else "")
@@ -141,12 +144,19 @@ def _clips(session: Session, settings: Settings) -> list[str]:
         f"- scheduled for tonight: {counts.get(ClipState.SCHEDULED, 0)}",
         f"- posted so far: {counts.get(ClipState.PUBLISHED, 0)}",
     ]
-    waiting = session.scalars(
-        select(ClipRow).where(ClipRow.state == ClipState.PENDING_REVIEW).order_by(ClipRow.id).limit(5)
+    listed = session.scalars(
+        select(ClipRow)
+        .where(ClipRow.state.in_([ClipState.PENDING_REVIEW, ClipState.APPROVED, ClipState.SCHEDULED]))
+        .order_by(ClipRow.id.desc())
+        .limit(15)
     ).all()
-    for clip in waiting:
+    for clip in listed:
         lin = lineage(session, clip)
-        lines.append(f'  - to review: {lin.campaign.name}, {clip.duration_s:.0f} sec, "{lin.candidate.hook or ""}"')
+        what = {"pending_review": "to review", "approved": "approved", "scheduled": "scheduled"}[clip.state.value]
+        lines.append(
+            f"  - [clip_id={clip.id}] {what}: {lin.campaign.name}, {clip.duration_s:.0f} sec, "
+            f'"{lin.candidate.hook or ""}", made {_at(settings, clip.rendered_at)}'
+        )
     return lines
 
 
@@ -163,7 +173,9 @@ def _campaigns(session: Session, settings: Settings) -> list[str]:
             .limit(1)
         )
         budget = f", ${camp.budget_remaining_usd:,.0f} budget left (as last read)" if camp.budget_remaining_usd else ""
-        line = f"- {camp.name}: {camp.status.value}, ${camp.cpm_usd:.2f} per 1,000 views{budget}"
+        line = (
+            f"- [campaign_id={camp.id}] {camp.name}: {camp.status.value}, ${camp.cpm_usd:.2f} per 1,000 views{budget}"
+        )
         if camp.status is not CampaignStatus.ACTIVE and why:
             line += f"; last change: {_line(why, 160)}"
         lines.append(line)
@@ -193,8 +205,8 @@ def _discovery(session: Session, settings: Settings) -> list[str]:
     for decision, n in sorted(by.items()):
         lines.append(f"- {n} {meaning.get(decision, decision)}")
     for r in rows:
-        if r.decision in ("skipped", "paused", "joined"):
-            lines.append(f"  - {r.title} (${r.rate_usd or 0:.2f}/1k): {r.decision}; {_line(r.reason, 200)}")
+        why = f"; {_line(r.reason, 160)}" if r.decision in ("skipped", "paused", "joined", "deferred") else ""
+        lines.append(f"  - {r.title} (${r.rate_usd or 0:.2f}/1k) {r.url}: {r.decision}{why}")
     return lines
 
 
@@ -292,6 +304,40 @@ def messages_for(history: list[dict[str, str]], user_turn: str) -> list[dict[str
 ClientFactory = Callable[[], Any]  # -> object with .answer(model=, system=, messages=, max_tokens=, service=)
 
 
+ARG_PROPS = {
+    "clip_id": nullable({"type": "integer"}),
+    "post_id": nullable({"type": "integer"}),
+    "campaign_id": nullable({"type": "integer"}),
+    "url": nullable({"type": "string"}),
+    "reason": nullable({"type": "string"}),
+    "anyway": nullable({"type": "boolean"}),
+}
+SCHEMA = strict_object(
+    {
+        "reply": {"type": "string"},
+        "action": nullable(
+            strict_object(
+                {
+                    "kind": {"type": "string", "enum": sorted(actions.KINDS)},
+                    "summary": {"type": "string"},
+                    "args": strict_object(ARG_PROPS),
+                }
+            )
+        ),
+    }
+)
+
+
+@dataclass(frozen=True)
+class Answer:
+    reply: str
+    action: actions.Action | None = None
+
+
+def _kinds_text() -> str:
+    return "\n".join(f"- {k}: {v}" for k, v in actions.KINDS.items())
+
+
 def answer_question(
     settings: Settings,
     factory: sessionmaker[Session],
@@ -300,18 +346,19 @@ def answer_question(
     about: str | None = None,
     now: datetime,
     client_factory: ClientFactory,
-) -> str:
-    """The reply text for one question (never raises for an API problem: a plain line instead)."""
+) -> Answer:
+    """The reply for one question, and an action to confirm if he asked for one (never raises for an API problem:
+    a plain line instead). The action is only proposed: nothing runs until he taps Confirm."""
     cfg = settings.app.assistant
     if not cfg.enabled:
-        return OFF
+        return Answer(OFF)
     question = scrub(question.strip()[:MAX_QUESTION_CHARS], settings)  # a pasted secret is never stored or resent
     prompt = load_prompt("assistant")
     with session_scope(factory) as s:
         why = limit_reason(s, settings, now)
         if why is not None:
             log.info("assistant limit: %s", why)
-            return LIMIT_REACHED
+            return Answer(LIMIT_REACHED)
         history = load_history(s, now)
         snap = snapshot(s, settings, now)
     user_turn = Template(prompt.user).safe_substitute(
@@ -321,33 +368,42 @@ def answer_question(
             scrub((about or "(none: he did not reply to a specific message)")[:MAX_ABOUT_CHARS], settings)
         ),
         question=question,
+        kinds=_kinds_text(),
     )
+    action: actions.Action | None = None
     try:
-        result = client_factory().answer(
-            model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn),
+        result = client_factory().json_output(
+            model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn), schema=SCHEMA,
             max_tokens=cfg.max_tokens, service=SERVICE, effort=cfg.effort,
         )  # fmt: skip
-        reply = scrub(str(result.data).strip(), settings)
+        data = result.data if isinstance(result.data, dict) else {}
+        reply = scrub(str(data.get("reply") or "").strip(), settings) or UNAVAILABLE
+        raw = data.get("action")
+        if isinstance(raw, dict):
+            raw = {**raw, "args": {k: v for k, v in (raw.get("args") or {}).items() if v is not None}}
+            action = actions.parse(raw)
     except Exception as exc:  # noqa: BLE001 - any API, cap or network problem: one plain line, logged
         log.warning("assistant could not answer: %s: %s", type(exc).__name__, exc)
         reply = UNAVAILABLE
     with session_scope(factory) as s:
+        proposed = f"\nProposed: {action.kind} {action.args}" if action else ""
         record_event(
-            s, ENTITY, "question", None, "answered", actor="operator", detail=f"Q: {question}\nA: {reply}"[:2000]
-        )
+            s, ENTITY, "question", None, "answered", actor="operator",
+            detail=f"Q: {question}\nA: {reply}{proposed}"[:2000],
+        )  # fmt: skip
         if reply != UNAVAILABLE:
             save_history(s, [*history, {"at": now.isoformat(), "q": question, "a": reply}])
-    return reply
+    return Answer(reply, action)
 
 
-def make_asker(settings: Settings, factory: sessionmaker[Session]) -> Callable[[str, str | None, datetime], str]:
+def make_asker(settings: Settings, factory: sessionmaker[Session]) -> Callable[[str, str | None, datetime], Answer]:
     """What `cf bot` uses: a blocking call (the bot runs it in a thread)."""
     from clipforge.rank.claude_client import ClaudeClient
 
     def client() -> Any:
         return ClaudeClient.from_settings(settings, factory)
 
-    def ask(question: str, about: str | None, now: datetime) -> str:
+    def ask(question: str, about: str | None, now: datetime) -> Answer:
         return answer_question(settings, factory, question, about=about, now=now, client_factory=client)
 
     return ask

@@ -118,16 +118,19 @@ def test_automation_off_or_unverified_selectors_do_nothing(settings: Settings, d
     assert not auto_submits(settings, CAMP, made_in=PublishMode.LIVE)  # the example config ships with automation off
 
 
-def test_pace_one_join_a_night_three_a_week(on: Settings, db: sessionmaker[Session]) -> None:
+def test_pace_three_joins_a_day_ten_a_week(on: Settings, db: sessionmaker[Session]) -> None:
     with session_scope(db) as s:
-        pace.check(s, on, "join", now=NOW)
-        pace.record(s, "join", CAMP, "ok", now=NOW)
+        for i in range(3):
+            pace.check(s, on, "join", now=NOW + timedelta(minutes=10 * i))
+            pace.record(s, "join", CAMP, "ok", now=NOW + timedelta(minutes=10 * i))
         with pytest.raises(ComplianceError, match="tonight"):
-            pace.check(s, on, "join", now=NOW + timedelta(minutes=30))
-        pace.record(s, "join", CAMP, "ok", now=NOW + timedelta(days=1))
-        pace.record(s, "join", CAMP, "failed", now=NOW + timedelta(days=2))  # attempts count, whatever the outcome
+            pace.check(s, on, "join", now=NOW + timedelta(minutes=40))
+        for day in (1, 2):
+            for i in range(3):
+                pace.record(s, "join", CAMP, "failed", now=NOW + timedelta(days=day, minutes=10 * i))  # attempts count
+        pace.record(s, "join", CAMP, "ok", now=NOW + timedelta(days=3))
         with pytest.raises(ComplianceError, match="this week"):
-            pace.check(s, on, "join", now=NOW + timedelta(days=3))
+            pace.check(s, on, "join", now=NOW + timedelta(days=3, hours=2))
         pace.check(s, on, "join", now=NOW + timedelta(days=8))
 
 
@@ -140,9 +143,9 @@ def test_actions_are_spaced_out(on: Settings, db: sessionmaker[Session]) -> None
 
 
 def test_config_can_never_loosen_the_pace() -> None:
-    counts = compliance.PaceCounts(joins_tonight=1, joins_this_week=1, seconds_since_last_action=None)
+    counts = compliance.PaceCounts(joins_tonight=3, joins_this_week=3, seconds_since_last_action=None)
     with pytest.raises(ComplianceError):
-        compliance.assert_pace("join", counts, max_per_night=5, max_per_week=10, min_spacing_s=0)
+        compliance.assert_pace("join", counts, max_per_night=5, max_per_week=20, min_spacing_s=0)
 
 
 def _live_post(

@@ -358,3 +358,110 @@ def _store(
             row.checked_on = now.date() if isinstance(now, datetime) else date.today()
         if detail is not None:
             row.page_hash = detail.page_hash
+
+
+@dataclass
+class OneResult:
+    """What `check_and_join` did with one campaign, in plain words for Telegram."""
+
+    decision: str  # joined | paused | skipped | deferred | join_button | halted | join_failed | error | known
+    text: str
+
+
+def check_and_join(
+    settings: Settings,
+    factory: sessionmaker[Session],
+    url: str,
+    *,
+    anyway: bool = False,
+    joiner: Joiner | None,
+    directory: DirectoryClient | None = None,
+    claude: ClaudeClient | None = None,
+    now: datetime | None = None,
+    doc_render: Renderer | None = headless_text,
+) -> OneResult:
+    """Carson asked in Telegram (and tapped Confirm) to check one campaign and join it. Same rule check as the nightly
+    run; a campaign with a rule we can't do is skipped unless `anyway` (Carson, 2026-12-06: joining one that turns
+    out not to fit is fine; it is then registered PAUSED and never clipped). Pace limits, the paced browser and the
+    full-brief check after joining all still apply (invariants 14-16)."""
+    from clipforge import compliance
+    from clipforge.crweb.join import listing_from_page
+
+    now = now or utcnow()
+    url = url.strip().split("?")[0].rstrip("/")
+    try:
+        compliance.assert_automation_host(url)
+    except compliance.ComplianceError:
+        return OneResult("error", "That isn't a Content Rewards campaign link, so I can't join it.")
+    with session_scope(factory) as s:
+        if _known(s, url):
+            return OneResult("known", "We already have that campaign.")
+    directory = directory or DirectoryClient(delay_s=settings.app.discovery.page_delay_s)
+    try:
+        html = directory.get(url)
+        lst = listing_from_page(html, url)
+        if lst is None:
+            return OneResult("error", "I couldn't read that campaign page. Check the link.")
+        detail = parse_detail(html, lst)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("check_and_join %s: %s", url, exc)
+        return OneResult("error", "I couldn't open that campaign page right now. Try again later.")
+    docs = read_docs(doc_links(detail.page_text + "\n" + " ".join(detail.links)), render=doc_render)
+    page = append_docs(detail.page_text, docs)
+    try:
+        claude = claude or ClaudeClient.from_settings(settings, factory)
+        extraction = extract_rules(claude, page, model=settings.app.discovery.rules_model)
+    except RulesError as exc:
+        log.warning("check_and_join %s: %s", url, exc)
+        return OneResult("error", "I couldn't read that campaign's rules right now. Try again later.")
+    visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
+    rules = judge_all(visible, judge_context(settings, detail, page_text=page, docs=docs))
+    hard, _deferred = blocking_before_join(rules)
+    title = lst.title or "that campaign"
+    if hard and not anyway:
+        why = "; ".join(r.text[:80] for r in hard[:3])
+        _store(factory, lst, "skipped", why[:2000], rules=rules, detail=detail, now=now)
+        return OneResult(
+            "skipped",
+            f"I didn't join {title}: it has rules we can't do ({why}). Say \"join it anyway\" if you still want it "
+            "(it would be joined but never clipped).",
+        )
+    if joiner is None or not settings.app.crweb.enabled:
+        return OneResult("join_button", "Joining is switched off right now. Ask Claude Code at the laptop.")
+    try:
+        decision = joiner(detail, rules, extraction)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("check_and_join %s join failed: %s", url, exc)
+        decision = "join_failed"
+    if hard and decision == "joined":  # joined anyway: a rule judged unsupported before joining keeps it PAUSED,
+        decision = _force_paused(settings, factory, url, hard)  # even if the full brief's read misses it (inv 16)
+    _store(factory, lst, decision, "operator asked in Telegram" + (" (anyway)" if anyway else ""), rules=rules,
+           detail=detail, now=now)  # fmt: skip
+    texts = {
+        "joined": f"Joined {title}. Every rule fits, so its streams get clipped from tonight.",
+        "paused": f"Joined {title} and read its full brief, but some rules don't fit, so it won't be clipped. "
+        "Nothing for you to do.",
+        "deferred": "I've hit the join limit (3 a day, 10 a week). Ask again tomorrow.",
+        "halted": "Content Rewards showed something unexpected (sign-in or CAPTCHA), so I stopped. Ask Claude Code.",
+        "join_button": "The browser isn't ready to join right now. Ask Claude Code at the laptop.",
+        "join_failed": "Joining didn't work this time. Ask Claude Code at the laptop.",
+    }
+    return OneResult(decision, texts.get(decision, f"Done: {decision}."))
+
+
+def _force_paused(settings: Settings, factory: sessionmaker[Session], url: str, hard: list[CampaignRule]) -> str:
+    from clipforge.crweb.join import _existing
+    from clipforge.ingest import registry
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(factory) as s:
+        camp = _existing(s, url)
+        if camp is None:
+            return "paused"
+        if camp.status is CampaignStatus.ACTIVE:
+            why = "; ".join(r.text[:80] for r in hard[:3])
+            registry.set_campaign_status(
+                s, settings, camp.id, CampaignStatus.PAUSED, actor="system",
+                detail=f"joined anyway from Telegram; rules that don't fit: {why}"[:500],
+            )  # fmt: skip
+    return "paused"
