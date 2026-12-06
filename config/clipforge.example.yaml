@@ -155,4 +155,5 @@ assistant:                     # Ask Clipforge: type a question in the Telegram 
   model: claude-sonnet-5-5
   max_questions_per_day: 40
   daily_cap_usd: 1.00
-  max_tokens: 800
+  effort: low                 # Sonnet thinks by default; low is right for short chat answers
+  max_tokens: 4000

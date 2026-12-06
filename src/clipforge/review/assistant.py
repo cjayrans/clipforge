@@ -127,6 +127,7 @@ def _tonight(session: Session, settings: Settings, now: datetime) -> list[str]:
             f"{post.state.value}{' (' + _line(post.error, 100) + ')' if post.error else ''}; "
             f"Content Rewards submission: {sub.state.value if sub else 'none'}"
             + (f" (deadline {_at(settings, sub.deadline_at)})" if sub else "")
+            + (f"; note: {_line(sub.note, 160)}" if sub and sub.note else "")
         )
     return lines
 
@@ -322,7 +323,7 @@ def answer_question(
     try:
         result = client_factory().answer(
             model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn),
-            max_tokens=cfg.max_tokens, service=SERVICE,
+            max_tokens=cfg.max_tokens, service=SERVICE, effort=cfg.effort,
         )  # fmt: skip
         reply = str(result.data).strip()
     except Exception as exc:  # noqa: BLE001 - any API, cap or network problem: one plain line, logged

@@ -197,18 +197,21 @@ class ClaudeClient:
         model: str,
         system: str,
         messages: Sequence[Mapping[str, Any]],
-        max_tokens: int = 800,
+        max_tokens: int = 4000,
         service: str = SERVICE,
+        effort: Effort | None = None,
     ) -> LLMResult:
         """One plain-text reply (Ask Clipforge). `messages` alternate user/assistant and end with the user's turn.
         Same guard, retries and cost record as every call; `service` names the cost rows (for a daily cap)."""
-        message, attempts = self._create(
-            service,
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[dict(m) for m in messages],
-        )
+        params: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [dict(m) for m in messages],
+        }
+        if effort is not None:
+            params["output_config"] = {"effort": effort}
+        message, attempts = self._create(service, **params)
         if message.stop_reason == "refusal":
             self._check_stop(message)
         text = "".join(block.text for block in message.content if block.type == "text").strip()

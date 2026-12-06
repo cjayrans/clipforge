@@ -60,6 +60,7 @@ def test_a_question_is_answered_from_the_guide_and_a_snapshot_without_secrets(
     (body,) = fake.requests
     assert body["model"] == "claude-sonnet-5-5"
     assert "temperature" not in body
+    assert body["output_config"] == {"effort": "low"}  # Sonnet thinks by default; a chat answer needs little
     assert "How a normal day works" in body["system"]
     user = body["messages"][-1]["content"]
     assert "What happens tonight?" in user

@@ -216,7 +216,10 @@ class AssistantConfig(_Strict):
     model: str = "claude-sonnet-5-5"
     max_questions_per_day: int = Field(default=40, ge=0)
     daily_cap_usd: float = Field(default=1.0, ge=0)
-    max_tokens: int = Field(default=800, ge=100, le=4000)
+    # Sonnet 5.5 thinks by default (effort high): a chat answer at `low` effort, with room for the thinking tokens
+    # (checked 2026-12-06 against the claude-api skill: output_config.effort; thinking adaptive is the default).
+    effort: Literal["low", "medium", "high"] = "low"
+    max_tokens: int = Field(default=4000, ge=500, le=16000)
 
 
 class GeminiConfig(_Strict):
