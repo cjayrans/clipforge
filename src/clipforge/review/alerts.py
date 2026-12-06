@@ -58,6 +58,8 @@ TELEGRAM_KINDS: dict[str, str | None] = {
     GEMINI_FREE_TIER: "The AI that watches streams has a billing problem, so no new clips tonight. "
     "Ask Claude to check.",
     DISCOVERY: None,  # sent only when a campaign was joined (discover/service.py)
+    RERENDER_FAILED: "Couldn't make a new version of that clip. The video you already have still works: tap Approve "
+    "or Reject on it.",
     "host_refused": "A footage link was refused: we never download from YouTube, Kick or other platforms. "
     "Nothing for you to do.",  # CLAUDE.md: refuse and alert (ingest.alerts.HOST_REFUSED)
 }

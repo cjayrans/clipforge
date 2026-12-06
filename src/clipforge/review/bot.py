@@ -239,7 +239,7 @@ async def _approve(deps: BotDeps, parts: list[str], message_id: int | None) -> O
     stamp = keyboards.int_part(parts, 1)
     with session_scope(deps.factory) as session:
         approve_clip(session, clip_id, stamp=stamp, now=deps.clock(), message_id=message_id)
-    return Outcome("Approved", reply="Approved. It posts at the next free evening slot once you tap Post tonight.")
+    return Outcome("Approved", reply="Approved. Before posting, I'll ask you to tap Post tonight.")
 
 
 async def _reject_menu(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
@@ -257,7 +257,7 @@ async def _reject(deps: BotDeps, parts: list[str], message_id: int | None) -> Ou
         raise ValueError("bad reject reason") from exc
     with session_scope(deps.factory) as session:
         reject_clip(session, clip_id, reason, stamp=stamp, now=deps.clock(), message_id=message_id)
-    return Outcome("Rejected", reply=f"Clip {clip_id}: rejected ({reason.value}).")
+    return Outcome("Rejected", reply="Rejected. It won't be posted.")
 
 
 async def _new_hook(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
@@ -281,7 +281,7 @@ async def _skip(deps: BotDeps, parts: list[str], message_id: int | None) -> Outc
     day = date.fromisoformat(parts[0])
     with session_scope(deps.factory) as session:
         skip_from_button(session, deps.settings, deps.clock(), day=day)
-    return Outcome("Skipped", reply="Tonight is skipped. Nothing will publish.")
+    return Outcome("Skipped", reply="OK, nothing posts tonight. Your approved clips wait for tomorrow.")
 
 
 async def _submitted(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:

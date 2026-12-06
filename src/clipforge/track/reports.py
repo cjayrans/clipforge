@@ -196,3 +196,19 @@ def monthly_report(session: Session, settings: Settings, *, now: datetime | None
 
 def _active_campaigns(session: Session) -> int:
     return int(session.scalar(select(func.count()).select_from(CampaignRow).where(CampaignRow.status == "active")) or 0)
+
+
+def short_text(stats: Stats, period: str) -> str:
+    """The Telegram version of a report (Carson, 2026-12-06: plain words, no markdown, no UTC); the full report stays
+    in docs/reports."""
+    if not stats.posts_live:
+        return f"{period}: nothing was posted."
+    lines = [
+        f"{period}: {stats.posts_live} post{'s' if stats.posts_live != 1 else ''}, "
+        f"{stats.submitted} submitted to Content Rewards.",
+        f"Paid so far: ${stats.earnings_usd:.2f}. AI cost: ${stats.api_cost_usd:.2f}.",
+    ]
+    if stats.top:
+        best = stats.top[0]
+        lines.append(f'Best clip: "{best.hook}" ({best.views:,} views on {best.platform}).')
+    return "\n".join(lines)

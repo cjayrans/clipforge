@@ -79,10 +79,13 @@ def preview_caption(session: Session, settings: Settings, clip: ClipRow) -> str:
     (`moment_line`, `vision_line`, `layout_line` for /status and reports)."""
     lin = lineage(session, clip)
     cand = lin.candidate
-    lines = [f"{lin.campaign.name} · {clip.duration_s:.0f} s", f'"{cand.hook}"' if cand.hook else "(no hook)"]
+    lines = [f"{lin.campaign.name} · {clip.duration_s:.0f} sec"]
+    if cand.hook:
+        lines.append(f'Text on screen: "{cand.hook}"')
     flags = [str(f) for f in cand.review_flags or []]
     if flags:
-        lines.append(f"Check first: {'; '.join(flags)}")
+        lines.append(f"Watch it first: flagged for possible {', '.join(flags)} content.")
+    lines.append("Approve = post it. Reject = drop it.")
     return "\n".join(lines)
 
 

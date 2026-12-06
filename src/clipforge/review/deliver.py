@@ -115,12 +115,18 @@ def morning_summary_text(session: Session, since: datetime) -> str:
     ]
     problems = sum(1 for k in logged if k in alerts.PROBLEM_KINDS)
     if new:
-        line = f"Good morning: {new} clip{'s' if new != 1 else ''} to review (approve the ones you like)."
+        line = f"{new} new clip{'s' if new != 1 else ''} below. Tap Approve on the ones you want posted tonight."
     elif not active:
-        line = "No clips today: no active campaign. Discovery looks for new ones every night."
+        line = (
+            "No clips today: no campaign is active. Every night at 22:30 I look for GTA 6 campaigns I can do and "
+            "join them myself. You'll get a message when I join one."
+        )
     else:
-        line = "No new clips today (no new streams, or nothing strong enough)."
+        line = "No new clips today: no new streams from your streamers, or nothing good enough."
     if problems:
         plural = "s" if problems != 1 else ""
-        line += f"\n{problems} problem{plural} logged overnight. If this keeps happening, ask Claude to check."
+        line += (
+            f"\n{problems} thing{plural} went wrong overnight. Nothing for you to do; "
+            "if this shows up every day, ask Claude to check."
+        )
     return line

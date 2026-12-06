@@ -345,20 +345,20 @@ def decide(session: Session, settings: Settings, proposal_id: int, *, add: bool,
         row.decision, row.decided_at = "expired", now
         record_event(session, "vod_proposal", row.id, "pending", "expired", actor="operator",
                      detail=f"older than {camp.recent_vod_days} days")  # fmt: skip
-        return f"Not registered: {row.url} is older than the campaign's {camp.recent_vod_days}-day window."
+        return f"Can't clip it: the campaign only allows streams from the last {camp.recent_vod_days} days."
     if not add:
         row.decision, row.decided_at = "dismissed", now
         record_event(session, "vod_proposal", row.id, "pending", "dismissed", actor="operator")
-        return f"Dismissed {row.url}."
+        return "OK, skipped."
     sources = add_source(session, settings, row.campaign_id, row.url)
     if not sources:
-        return f"Not registered: {row.url} was refused (see the alert)."
+        return "Can't clip it: that link isn't allowed for this campaign."
     row.decision, row.decided_at, row.source_id = "added", now, sources[0].id
     sources[0].recorded_at = sources[0].recorded_at or row.vod_created_at
     record_event(
         session, "vod_proposal", row.id, "pending", "added", actor="operator", detail=f"source {sources[0].id}"
     )
-    return f"Registered {row.url} as source {sources[0].id}; tonight's run picks it up."
+    return "OK, I'll clip it tonight. New clips show up here tomorrow morning."
 
 
 DISPLAY_TZ = ZoneInfo("America/New_York")  # default; callers pass settings.app.tz
@@ -371,4 +371,4 @@ def proposal_text(row: VodProposalRow, tz: tzinfo = DISPLAY_TZ) -> str:
     if row.vod_created_at:
         at = row.vod_created_at if row.vod_created_at.tzinfo else row.vod_created_at.replace(tzinfo=UTC)
         when = f"{at.astimezone(tz):%a %b %d %H:%M}"
-    return f"New stream from {row.channel} ({when}, {hours}). Clip it?\n{row.url}"
+    return f"{row.channel} streamed {hours} ({when}). Want clips from it?\n{row.url}"

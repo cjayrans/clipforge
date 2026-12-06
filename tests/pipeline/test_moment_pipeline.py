@@ -212,7 +212,7 @@ def test_flagged_clip_still_waits_for_review_with_a_manual_check_line(
         assert clips
         for clip in clips:
             assert clip.state is ClipState.PENDING_REVIEW  # flagged, not rejected, and not approved
-            assert "Check first: sexual" in preview_caption(s, pipe_settings, clip)
+            assert "flagged for possible sexual content" in preview_caption(s, pipe_settings, clip)
         assert all(r.review_flags == ["sexual"] for r in s.scalars(select(CandidateRow)))
 
 

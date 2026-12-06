@@ -251,7 +251,7 @@ def test_a_greyed_out_submit_button_closes_only_that_campaign(on: Settings, db: 
         assert sub.state is SubmissionState.MISSED
         assert s.get(CampaignRow, sub.campaign_id).status is CampaignStatus.DRAINED  # type: ignore[union-attr]
         (alert,) = s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()
-        assert "This campaign is out of budget" in alert.detail
+        assert "ran out of money" in alert.detail
         assert "Nothing for you to do" in alert.detail
 
 

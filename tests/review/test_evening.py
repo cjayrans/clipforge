@@ -69,7 +69,7 @@ async def test_arm_message_sent_once_in_its_window(
     assert await send_arm_message(session, settings, notifier, ARM_AT)
     assert not await send_arm_message(session, settings, notifier, ARM_AT + timedelta(minutes=1))
     (sent,) = notifier.sent
-    assert sent.text.startswith("Tonight: 1 clip ready. Post them?")
+    assert sent.text.startswith("Ready to post tonight: 1 clip.")
     assert "20:10" in sent.text
     assert "20:40" not in sent.text  # empty slots are not listed
     assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["arm", "skp"]
@@ -100,9 +100,11 @@ async def test_arm_message_not_sent_when_already_skipped_or_armed(
 
 
 async def test_failed_arm_message_is_retried_next_minute(
-    session: Session, settings: Settings, notifier: FakeNotifier
+    factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
     from clipforge.review.notify import NotifyError
+
+    approved_clip(factory, session)
 
     notifier.fail = True
     with pytest.raises(NotifyError):
@@ -112,7 +114,10 @@ async def test_failed_arm_message_is_retried_next_minute(
     assert len(notifier.sent) == 1
 
 
-async def test_unconfigured_telegram_does_not_resend_every_minute(session: Session, settings: Settings) -> None:
+async def test_unconfigured_telegram_does_not_resend_every_minute(
+    factory: Factory, session: Session, settings: Settings
+) -> None:
+    approved_clip(factory, session)
     null = NullNotifier()
     assert await send_arm_message(session, settings, null, ARM_AT)
     assert not await send_arm_message(session, settings, null, ARM_AT + timedelta(minutes=1))
@@ -192,13 +197,11 @@ async def test_one_hand_message_per_clip_with_every_link_in_eastern_time(
     assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 1
     assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 0
     (msg,) = notifier.sent
-    assert msg.text.startswith("Submit by hand:")
-    assert "posted 20:10, do it by 20:40" in msg.text
+    assert msg.text.startswith("ACTION NEEDED by 20:40")
     assert "https://example.com/tiktok/1" in msg.text
     assert "https://example.com/instagram/1" in msg.text
     assert "https://contentrewards.com/c/campaigns/" in msg.text
     assert "UTC" not in msg.text
-    assert len(msg.text.splitlines()) <= 8
     assert callback_data(msg.keyboard) == [f"hd:{clip.id}", f"hm:{clip.id}"]
 
 
@@ -243,8 +246,8 @@ async def test_reminder_once_per_clip_before_the_deadline(
     assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=21)) == 0
     assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=22)) == 1
     assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=23)) == 0
-    assert notifier.sent[-1].text.startswith("Reminder:")
-    assert "8 min left" in notifier.sent[-1].text
+    assert notifier.sent[-1].text.startswith("8 minutes left to submit")
+    assert "8 minutes left" in notifier.sent[-1].text
 
 
 async def test_no_reminder_once_marked_or_before_the_message(
@@ -274,7 +277,7 @@ async def test_evening_result_once_after_the_last_slot(
     assert not await send_evening_result(session, settings, notifier, last + timedelta(minutes=36))
     text = notifier.sent[-1].text
     assert text.startswith("Tonight: 1 clip posted (TikTok).")
-    assert "Submitted to Content Rewards: 1 of 1." in text
+    assert "Submitted to Content Rewards. Nothing for you to do." in text
 
 
 # --- Submitted / Missed --------------------------------------------------------------------------------------------

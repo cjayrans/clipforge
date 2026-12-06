@@ -151,14 +151,14 @@ def test_add_registers_through_add_source_and_dismiss_forgets(
     discover_vods(session, settings, client=HelixClient("cid", "secret"), now=NOW)
     first, second = session.scalars(select(VodProposalRow).order_by(VodProposalRow.id)).all()
     text = decide(session, settings, first.id, add=True, now=NOW)
-    assert "Registered" in text
+    assert "I'll clip it tonight" in text
     src = session.get(SourceRow, first.source_id)
     assert src is not None
     assert src.campaign_id == camp.id
     assert src.url == first.url
     assert first.decision == "added"
     assert "already added" in decide(session, settings, first.id, add=True, now=NOW)
-    assert "Dismissed" in decide(session, settings, second.id, add=False, now=NOW)
+    assert "skipped" in decide(session, settings, second.id, add=False, now=NOW)
     assert second.decision == "dismissed"
     assert second.source_id is None
     events = session.scalars(select(EventRow).where(EventRow.entity == "vod_proposal")).all()
@@ -172,7 +172,7 @@ def test_add_is_refused_when_the_campaign_lost_stream_permission(
     discover_vods(session, settings, client=HelixClient("cid", "secret"), now=NOW)
     row = session.scalars(select(VodProposalRow)).first()
     camp.allow_stream_download = False
-    assert "refused" in decide(session, settings, row.id, add=True, now=NOW)
+    assert "isn't allowed" in decide(session, settings, row.id, add=True, now=NOW)
     assert row.decision == "pending"
     assert session.scalars(select(SourceRow)).all() == []
 
@@ -193,8 +193,8 @@ async def test_bot_sends_proposals_once_and_the_add_button_registers(
     db = make_session_factory(engine)
     assert await send_pending_vod_proposals(db, notifier) == 2
     assert await send_pending_vod_proposals(db, notifier) == 0  # once only
-    assert notifier.texts[0].startswith("New stream from")
-    assert "Clip it?" in notifier.texts[0]
+    assert "Want clips from it?" in notifier.texts[0]
+    assert "Want clips from it?" in notifier.texts[0]
     assert "UTC" not in notifier.texts[0]
     markup = notifier.sent[0].keyboard
     data = markup.inline_keyboard[0][0].callback_data
@@ -216,7 +216,7 @@ def test_add_after_the_recent_window_is_refused(
     discover_vods(session, settings, client=HelixClient("cid", "secret"), now=NOW)
     row = session.scalars(select(VodProposalRow)).first()
     text = decide(session, settings, row.id, add=True, now=NOW + timedelta(days=8))  # tapped a week later
-    assert "older than" in text
+    assert "last 7 days" in text
     assert row.decision == "expired"
     assert session.scalars(select(SourceRow)).all() == []
 

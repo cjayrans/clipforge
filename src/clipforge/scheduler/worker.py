@@ -258,12 +258,11 @@ def job_chat_watch(ctx: WorkerContext) -> None:
 
 
 def job_weekly_gaps(ctx: WorkerContext) -> None:
-    """Sunday 09:00: the rule-gap report to docs/reports/ and the top 5 to Telegram."""
+    """Sunday 09:00: the rule-gap report to docs/reports/ (for Claude; not sent to Telegram since 2026-12-06)."""
     from clipforge.track.gaps_report import weekly_gap_report
 
     with session_scope(ctx.factory) as session:
-        _, digest = weekly_gap_report(session, ctx.settings, now=ctx.clock())
-    _send_report(ctx, digest)
+        weekly_gap_report(session, ctx.settings, now=ctx.clock())
 
 
 def _send_report(ctx: WorkerContext, path_text: str) -> None:
@@ -271,9 +270,14 @@ def _send_report(ctx: WorkerContext, path_text: str) -> None:
 
 
 def job_weekly_report(ctx: WorkerContext) -> None:
+    """Saturday 08:00: the full digest to docs/reports, three plain lines to Telegram."""
+    from clipforge.track.reports import collect_stats, short_text
+
+    now = ctx.clock()
     with session_scope(ctx.factory) as session:
-        path = weekly_report(session, ctx.settings, now=ctx.clock())
-    _send_report(ctx, path.read_text(encoding="utf-8"))
+        weekly_report(session, ctx.settings, now=now)
+        text = short_text(collect_stats(session, "weekly", now - timedelta(days=7), now), "Last 7 days")
+    _send_report(ctx, text)
 
 
 def job_weekly_learning(ctx: WorkerContext) -> None:
@@ -283,9 +287,9 @@ def job_weekly_learning(ctx: WorkerContext) -> None:
 
 
 def job_monthly_report(ctx: WorkerContext) -> None:
+    """First Sunday: the full monthly report to docs/reports (the weekly line already covers Telegram)."""
     with session_scope(ctx.factory) as session:
-        path = monthly_report(session, ctx.settings, now=ctx.clock())
-    _send_report(ctx, path.read_text(encoding="utf-8"))
+        monthly_report(session, ctx.settings, now=ctx.clock())
 
 
 # --------------------------------------------------------------------------------------------------

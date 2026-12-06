@@ -164,7 +164,11 @@ def block_campaign(session: Session, settings: Settings, campaign_id: int, reaso
         transition(session, sub, SubmissionState.MISSED, actor="system", detail=f"campaign closed: {reason}")
     alerts.raise_alert(
         session, alerts.CAMPAIGN_CLOSED, f"campaign:{campaign_id}",
-        f"{camp.name}: Content Rewards stopped taking clips ({reason}). "
-        + ("Its clips are cancelled" if drained else "Its clips are on hold")
-        + " and nothing is posted for it. Nothing for you to do.",
+        (
+            f"{camp.name} ran out of money on Content Rewards, so I stopped it. Its clips won't be posted."
+            if drained
+            else f'{camp.name} isn\'t taking clips on Content Rewards right now (the page says: "{reason}"). '
+            "I paused it, so its clips won't be posted."
+        )
+        + " Nothing for you to do.",
     )  # fmt: skip

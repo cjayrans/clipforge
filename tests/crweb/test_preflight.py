@@ -67,7 +67,7 @@ def test_a_campaign_out_of_budget_is_closed_before_anything_posts(
         assert s.get(CampaignRow, cid).status is CampaignStatus.DRAINED  # type: ignore[union-attr]
         assert {c.state for c in s.scalars(select(ClipRow))} == {ClipState.EXPIRED}
         (alert,) = s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()
-        assert "out of budget" in alert.detail
+        assert "ran out of money" in alert.detail
 
 
 def test_a_campaign_not_joined_is_paused(on: Settings, db: sessionmaker[Session]) -> None:  # noqa: F811

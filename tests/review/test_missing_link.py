@@ -63,8 +63,8 @@ async def test_hand_message_without_a_url_says_where_to_copy_the_link(
     assert await send_submission_notices(session, live, notifier, PUBLISHED + timedelta(minutes=1)) == 0  # settling
     assert await send_submission_notices(session, live, notifier, PUBLISHED + timedelta(minutes=3)) == 1
     (msg,) = notifier.sent
-    assert "TikTok: copy it from TikTok app > your profile > newest video > Share > Copy link" in msg.text
-    assert "do it by 13:42" in msg.text
+    assert "TikTok hasn't given us this link yet. Get it yourself: open TikTok, tap Profile" in msg.text
+    assert msg.text.startswith("ACTION NEEDED by 13:42")
 
 
 async def test_private_and_unpublished_posts_get_no_message(
