@@ -182,3 +182,65 @@ def test_check_and_join_skips_a_clear_no_go_unless_anyway(owner_settings: Settin
     assert "won't be clipped" in forced.text
     bad = check_and_join(s2, db, "https://whop.com/x", joiner=joiner, now=NOW)
     assert bad.decision == "error"
+
+
+async def test_a_re_render_before_confirm_approves_nothing(owner_settings: Settings, db: sessionmaker[Session]) -> None:
+    """Invariant 5: Confirm approves the render he was shown, never a newer one."""
+    clip_id = pending_clip(db)
+    action = actions.Action("approve_clip", {"clip_id": clip_id}, "model words")
+    deps = deps_with(owner_settings, db, assistant.Answer("ok", action))
+    ok = await propose(deps, "approve it")
+    with session_scope(db) as s:
+        s.get(ClipRow, clip_id).rendered_at = NOW - timedelta(minutes=5)  # type: ignore[union-attr]
+    stale = await tap(deps, ok)
+    assert "re-rendered" in stale.callback_query.answer.await_args.args[0]
+    with session_scope(db) as s:
+        assert s.get(ClipRow, clip_id).state is ClipState.PENDING_REVIEW  # type: ignore[union-attr]
+
+
+async def test_the_confirm_text_is_built_from_what_runs(owner_settings: Settings, db: sessionmaker[Session]) -> None:
+    clip_id = pending_clip(db)
+    lie = actions.Action("approve_clip", {"clip_id": clip_id}, "Post a cat video to every account")
+    deps = deps_with(owner_settings, db, assistant.Answer("ok", lie))
+    update = make_update(111)
+    update.effective_message.text = "approve it"
+    await bot.on_text(update, make_context(deps))
+    text = update.effective_message.reply_text.await_args.args[0]
+    assert "cat video" not in text
+    assert "Confirm: Approve the Test Campaign" in text
+    missing = deps_with(
+        owner_settings, db, assistant.Answer("ok", actions.Action("approve_clip", {"clip_id": 999}, "x"))
+    )
+    update = make_update(111)
+    update.effective_message.text = "approve it"
+    await bot.on_text(update, make_context(missing))
+    assert update.effective_message.reply_text.await_args.kwargs.get("reply_markup") is None  # nothing to confirm
+
+
+def test_join_anyway_stays_paused_even_if_the_full_brief_misses_the_rule(
+    owner_settings: Settings, db: sessionmaker[Session]
+) -> None:
+    """Invariant 16: the post-join read said 'joined' (every rule it saw fits), but a rule judged unsupported before
+    joining keeps the campaign PAUSED."""
+    from tests.discover.test_service import claude, extraction
+    from tests.rank.anthropic_mock import FakeAnthropic, json_text
+
+    url = "https://contentrewards.com/c/campaigns/a"
+    html = detail_page("a", description="Clip Dana's GTA 6 streams. Must use the official sound.")
+    rules = extraction(
+        [{"text": "Must use the official sound", "category": "audio_requirements", "capability": "required_sound"}]
+    )
+
+    def joiner(detail: Any, r: Any, e: Any) -> str:
+        with session_scope(db) as s:
+            Factory(s).campaign(url=url, submission_url=url)  # registered ACTIVE by the (mis)read full brief
+        return "joined"
+
+    on = owner_settings.app.model_copy(update={"crweb": owner_settings.app.crweb.model_copy(update={"enabled": True})})
+    s2 = Settings(on, owner_settings.secrets, owner_settings.env)
+    fake = FakeAnthropic(default=lambda _b: json_text(rules))
+    res = check_and_join(s2, db, url, anyway=True, joiner=joiner, directory=OnePage(html),
+                         claude=claude(fake, db, s2), now=NOW, doc_render=None)  # fmt: skip
+    assert res.decision == "paused"
+    with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).one().status is CampaignStatus.PAUSED

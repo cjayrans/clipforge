@@ -433,6 +433,8 @@ def check_and_join(
     except Exception as exc:  # noqa: BLE001
         log.warning("check_and_join %s join failed: %s", url, exc)
         decision = "join_failed"
+    if hard and decision == "joined":  # joined anyway: a rule judged unsupported before joining keeps it PAUSED,
+        decision = _force_paused(settings, factory, url, hard)  # even if the full brief's read misses it (inv 16)
     _store(factory, lst, decision, "operator asked in Telegram" + (" (anyway)" if anyway else ""), rules=rules,
            detail=detail, now=now)  # fmt: skip
     texts = {
@@ -445,3 +447,21 @@ def check_and_join(
         "join_failed": "Joining didn't work this time. Ask Claude Code at the laptop.",
     }
     return OneResult(decision, texts.get(decision, f"Done: {decision}."))
+
+
+def _force_paused(settings: Settings, factory: sessionmaker[Session], url: str, hard: list[CampaignRule]) -> str:
+    from clipforge.crweb.join import _existing
+    from clipforge.ingest import registry
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(factory) as s:
+        camp = _existing(s, url)
+        if camp is None:
+            return "paused"
+        if camp.status is CampaignStatus.ACTIVE:
+            why = "; ".join(r.text[:80] for r in hard[:3])
+            registry.set_campaign_status(
+                s, settings, camp.id, CampaignStatus.PAUSED, actor="system",
+                detail=f"joined anyway from Telegram; rules that don't fit: {why}"[:500],
+            )  # fmt: skip
+    return "paused"

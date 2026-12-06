@@ -483,9 +483,13 @@ async def _ask(deps: BotDeps, update: Update, context: ContextTypes.DEFAULT_TYPE
         await message.reply_text(answer.reply[:4000])
         return
     with session_scope(deps.factory) as session:
-        nonce = actions.store_pending(session, answer.action, deps.clock())
+        action = actions.describe(session, deps.settings, answer.action)  # Confirm text built in code
+        nonce = actions.store_pending(session, action, deps.clock()) if action is not None else None
+    if action is None or nonce is None:
+        await message.reply_text(answer.reply[:4000] + "\n\n(I couldn't find what you meant; say it another way.)")
+        return
     await message.reply_text(
-        f"{answer.reply[:3500]}\n\nConfirm: {answer.action.summary}", reply_markup=keyboards.action_keyboard(nonce)
+        f"{answer.reply[:3500]}\n\nConfirm: {action.summary}", reply_markup=keyboards.action_keyboard(nonce)
     )
 
 

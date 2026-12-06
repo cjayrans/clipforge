@@ -91,6 +91,70 @@ def parse(raw: Any) -> Action | None:
     return Action(raw["kind"], args, summary)
 
 
+def describe(session: Session, settings: Settings, action: Action) -> Action | None:
+    """The Confirm text, built in code from what will actually run (never the model's words), and the action with
+    the clip's current render pinned (a re-render before Confirm makes it stale: invariant 5). None when the clip,
+    post or campaign doesn't exist (nothing is proposed)."""
+    from clipforge.db import DiscoveredCampaignRow
+    from clipforge.publish.queries import lineage
+
+    a = dict(action.args)
+    tz = settings.app.tz
+
+    def clip_text(clip: ClipRow) -> str:
+        lin = lineage(session, clip)
+        hook = f' "{lin.candidate.hook}"' if lin.candidate.hook else ""
+        made = clip.rendered_at.astimezone(tz)
+        return f"the {lin.campaign.name} clip{hook} ({clip.duration_s:.0f} sec, made {made:%a %H:%M})"
+
+    k = action.kind
+    if k in ("approve_clip", "reject_clip", "new_hook", "shorter", "mark_submitted"):
+        clip = session.get(ClipRow, a.get("clip_id") or 0)
+        if clip is None:
+            return None
+        a["stamp"] = render_stamp(clip.rendered_at)
+        what = {
+            "approve_clip": "Approve", "reject_clip": "Reject", "new_hook": "Make new on-screen text for",
+            "shorter": "Make a shorter version of", "mark_submitted": "Mark as submitted",
+        }[k]  # fmt: skip
+        text = f"{what} {clip_text(clip)}"
+        if k == "reject_clip":
+            try:
+                a["reason"] = RejectReason(str(a.get("reason") or "other")).value
+            except ValueError:
+                a["reason"] = RejectReason.OTHER.value
+            text += f" (reason: {a['reason'].replace('_', ' ')})"
+        return Action(k, a, text)
+    if k == "save_post_link":
+        post = session.get(PostRow, a.get("post_id") or 0)
+        if post is None or not a.get("url"):
+            return None
+        clip = session.get(ClipRow, post.clip_id)
+        of = f" for {clip_text(clip)}" if clip else ""
+        return Action(k, a, f"Save this {post.platform.value} link{of}: {a['url']}")
+    if k in ("pause_campaign", "resume_campaign"):
+        camp = session.get(CampaignRow, a.get("campaign_id") or 0)
+        if camp is None:
+            return None
+        return Action(k, a, f"{'Pause' if k == 'pause_campaign' else 'Resume'} the campaign {camp.name}")
+    if k == "join_campaign":
+        url = str(a.get("url") or "").strip()
+        if not url:
+            return None
+        row = session.scalars(select(DiscoveredCampaignRow).where(DiscoveredCampaignRow.url == url)).first()
+        name = row.title if row is not None else url
+        a["anyway"] = bool(a.get("anyway"))
+        tail = " even if a rule doesn't fit (then it is joined but never clipped)" if a["anyway"] else ""
+        return Action(k, a, f"Join the campaign {name}{tail} ({url})")
+    if k == "post_tonight":
+        return Action(k, {}, "Post tonight's approved clips (same as tapping Post tonight)")
+    if k == "skip_tonight":
+        return Action(k, {}, "Skip tonight: nothing posts")
+    if k == "check_campaigns":
+        return Action(k, {}, "Check Content Rewards for new GTA 6 campaigns now and join the ones that fit")
+    return None
+
+
 def store_pending(session: Session, action: Action, now: datetime) -> int:
     """Remember the one action waiting for Confirm. Returns the nonce the buttons carry."""
     nonce = secrets.randbelow(10**9)
@@ -166,7 +230,7 @@ def _sync(rt: Runtime, action: Action) -> str:
             return "Done: nothing posts tonight. Approved clips wait for tomorrow."
         if action.kind == "approve_clip":
             clip = _clip(s, a.get("clip_id"))
-            approve_clip(s, clip.id, stamp=render_stamp(clip.rendered_at), now=now)
+            approve_clip(s, clip.id, stamp=int(a.get("stamp", 0)), now=now)  # the render he was shown
             return "Approved. Before posting, I'll ask you to tap Post tonight."
         if action.kind == "reject_clip":
             clip = _clip(s, a.get("clip_id"))
@@ -174,7 +238,7 @@ def _sync(rt: Runtime, action: Action) -> str:
                 reason = RejectReason(str(a.get("reason") or "other"))
             except ValueError:
                 reason = RejectReason.OTHER
-            reject_clip(s, clip.id, reason, stamp=render_stamp(clip.rendered_at), now=now)
+            reject_clip(s, clip.id, reason, stamp=int(a.get("stamp", 0)), now=now)
             return "Rejected. It won't be posted."
         if action.kind == "mark_submitted":
             n = _mark_submitted(s, int(a.get("clip_id", 0)), now)
