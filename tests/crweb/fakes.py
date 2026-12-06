@@ -18,6 +18,7 @@ class Screen:
     frames: list[str] = field(default_factory=list)
     clicks: dict[str, str] = field(default_factory=dict)  # selector -> name of the next screen
     links: list[tuple[str, str]] = field(default_factory=list)  # (text, href) of the page's links
+    disabled: set[str] = field(default_factory=set)  # selectors of elements shown greyed out
 
 
 class FakeLocator:
@@ -43,6 +44,9 @@ class FakeLocator:
 
     def inner_text(self, *, timeout: float | None = None) -> str:
         return self.page.screen.elements[self.selector]
+
+    def is_enabled(self, *, timeout: float | None = None) -> bool:
+        return self.selector not in self.page.screen.disabled
 
     def evaluate_all(self, script: str) -> list[list[str]]:
         self.page.actions.append(("read_links", self.selector))

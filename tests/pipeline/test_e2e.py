@@ -35,7 +35,7 @@ from clipforge.pipeline import PipelineDeps, run_once
 from clipforge.publish.dispatcher import dispatch_due_slots
 from clipforge.review import bot, keyboards
 from clipforge.review.bot import BotDeps
-from clipforge.review.evening import arm_evening, send_submission_notices
+from clipforge.review.evening import arm_evening, mark_submitted, send_submission_notices
 from clipforge.review.previews import send_pending_previews
 from clipforge.schemas import BrandDecision, ClipState, PostState, SourceStatus, SubmissionState
 from tests.rank.anthropic_mock import FakeAnthropic
@@ -159,17 +159,15 @@ async def _full_flow(
         subs = s.scalars(select(SubmissionRow)).all()
         assert len(subs) == 2
 
-    # --- Submit now messages, Carson taps Submitted --------------------------------------------------------
+    # --- dry-run posts get no Submit-by-hand message (never submitted); marked submitted for the reconcile walk ----
     notifier.sent.clear()
     with session_scope(db) as s:
         sent = await send_submission_notices(s, settings, notifier, SLOT_AT)
-    assert sent == 2
-    notice = notifier.sent[0]
-    assert "dry run: fake URL, do not submit" in notice.text
-    assert "example.invalid" in notice.text
-    submit_deps = BotDeps(settings=settings, factory=db, notifier=notifier, clock=lambda: SUBMIT_AT)
-    for msg in notifier.sent:
-        await _press(submit_deps, _button(msg.keyboard, keyboards.SUBMITTED))
+    assert sent == 0
+    assert notifier.sent == []
+    with session_scope(db) as s:
+        for sub_row in s.scalars(select(SubmissionRow)):
+            mark_submitted(s, sub_row.id, SUBMIT_AT)
     with session_scope(db) as s:
         assert {x.state for x in s.scalars(select(SubmissionRow))} == {SubmissionState.SUBMITTED}
 

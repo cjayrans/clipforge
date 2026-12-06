@@ -161,7 +161,7 @@ def test_live_run_logs_gaps_and_sends_a_join_button(
         assert (gap.stage, gap.category, gap.verdict) == ("pre_join", "audio_requirements", "unsupported")
         assert gap.enhancement == "Mix a supplied sound under the clip audio"
         assert gap.budget_remaining_usd == pytest.approx(4000.0)
-        assert s.scalars(select(EventRow).where(EventRow.to_state == "discovery")).one()
+        assert not s.scalars(select(EventRow).where(EventRow.to_state == "discovery")).all()  # nothing joined: no alert
 
 
 def test_contentrewards_campaign_goes_to_the_joiner_when_automation_is_on(

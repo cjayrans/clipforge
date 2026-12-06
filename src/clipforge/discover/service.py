@@ -313,9 +313,16 @@ def run_discovery(
             else:
                 item.decision = "join_button"
         _store(factory, lst, item.decision, "; ".join(reasons)[:2000], rules=rules, detail=detail, now=now)
-    if not dry_run:
+    log.info("%s", report.summary())
+    joined = [c for c in report.items if c.decision == "joined"]
+    if joined and not dry_run:  # Telegram only hears about discovery when something changed for it
         with session_scope(factory) as s:
-            alerts.raise_alert(s, alerts.DISCOVERY, "discovery", report.summary())
+            for c in joined:
+                rate = f" (${c.rate:.2f} per 1,000 views)" if c.rate is not None else ""
+                alerts.raise_alert(
+                    s, alerts.DISCOVERY, "discovery",
+                    f"New campaign joined: {c.listing.title}{rate}. Its streams get clipped from tonight.",
+                )  # fmt: skip
     return report
 
 

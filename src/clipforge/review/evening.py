@@ -7,29 +7,30 @@ them. All are idempotent and safe to call every minute: each message is sent onc
 Message timestamps are written only after Telegram accepted the message.
 
 Rules: arming is closed once the evening is skipped or the first slot has arrived (an unarmed evening is skipped at the
-first slot, invariant 6). A submission whose deadline passes without a tap stays AWAITING (the operator may have
-submitted without tapping); it shows up in /reconcile.
+first slot, invariant 6). Submitting is automatic (crweb/submit.py); the operator gets one plain Submit-by-hand message
+per clip only when that could not happen, and one result message after the last slot. A submission whose deadline
+passes without a tap stays AWAITING (the operator may have submitted without tapping); it shows up in /reconcile.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from urllib.parse import urlsplit
+from pathlib import Path
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from clipforge.config import Settings
-from clipforge.db import CampaignRow, ClipRow, EveningRow, PostRow, SubmissionRow, record_event, transition
+from clipforge.db import CampaignRow, ClipRow, CRActionRow, EveningRow, PostRow, SubmissionRow, record_event, transition
 from clipforge.publish.dispatcher import approved_queue, fill_slots, get_or_create_evening
-from clipforge.publish.queries import caption_for, lineage
+from clipforge.publish.queries import lineage
 from clipforge.publish.slots import assign_clips, first_slot_at, plan_slots
 from clipforge.review import keyboards
 from clipforge.review.notify import Notifier
-from clipforge.review.service import StaleAction, skip_tonight
-from clipforge.schemas import Platform, PostState, PublishMode, Slot, SubmissionNotice, SubmissionState
+from clipforge.review.service import StaleAction, get_flag, set_flag, skip_tonight
+from clipforge.schemas import Platform, PostState, PublishMode, Slot, SubmissionState, hosted_on
 
 log = logging.getLogger(__name__)
 
@@ -85,15 +86,20 @@ def skip_from_button(session: Session, settings: Settings, now: datetime, *, day
 
 def arm_message_text(session: Session, settings: Settings, day: date, slots: list[Slot]) -> str:
     tz = settings.app.tz
-    lines = [f"Tonight {day:%a %b %d}: arm to publish. Nothing goes out unless you arm."]
-    for slot in slots:
-        label = "empty (approve a clip and it fills in)"
-        if slot.clip_id is not None:
-            clip = session.get(ClipRow, slot.clip_id)
-            if clip is not None:
-                lin = lineage(session, clip)
-                label = f"clip {clip.id} - {lin.campaign.name}: {lin.candidate.hook or ''}".rstrip(": ")
-        lines.append(f"  {slot.at.astimezone(tz):%H:%M}  {label}")
+    filled = [s for s in slots if s.clip_id is not None]
+    if not filled:
+        times = ", ".join(f"{s.at.astimezone(tz):%H:%M}" for s in slots)
+        return (
+            f"Tonight ({times}): no clips approved yet. Tap Post tonight anyway: clips you approve later still go out."
+        )
+    lines = [f"Tonight: {len(filled)} clip{'s' if len(filled) != 1 else ''} ready. Post them?"]
+    for slot in filled:
+        clip = session.get(ClipRow, slot.clip_id)
+        if clip is not None:
+            lin = lineage(session, clip)
+            lines.append(
+                f"{slot.at.astimezone(tz):%H:%M}  {lin.campaign.name}: {lin.candidate.hook or ''}".rstrip(": ")
+            )
     return "\n".join(lines)
 
 
@@ -118,66 +124,8 @@ async def send_arm_message(session: Session, settings: Settings, notifier: Notif
 
 
 # --------------------------------------------------------------------------------------------------
-# Submit now, reminders, Submitted / Missed
+# Submitting: auto-submit first (crweb/submit.py); one Submit-by-hand message per clip only when it could not
 # --------------------------------------------------------------------------------------------------
-
-
-def _notice(session: Session, sub: SubmissionRow) -> tuple[SubmissionNotice, bool] | None:
-    post = session.get(PostRow, sub.post_id)
-    campaign = session.get(CampaignRow, sub.campaign_id)
-    if post is None or campaign is None or post.post_url is None or post.state is not PostState.LIVE:
-        return None
-    notice = SubmissionNotice(
-        submission_id=sub.id,
-        campaign_name=campaign.name,
-        submission_url=campaign.submission_url,
-        post_url=post.post_url,
-        platform=post.platform,
-        deadline_at=sub.deadline_at,
-        publish_mode=PublishMode(post.publish_mode) if post.publish_mode else None,
-    )
-    return notice, (urlsplit(post.post_url).hostname or "").endswith(".invalid")
-
-
-@dataclass(frozen=True)
-class MissingLinkNotice:
-    """A post the platform has PUBLISHED but whose public link is not released yet (TikTok: after moderation)."""
-
-    submission_id: int
-    post_id: int
-    campaign_name: str
-    submission_url: str
-    platform: Platform
-    published_at: datetime
-    deadline_at: datetime
-    caption_start: str
-
-
-def _missing_link(session: Session, sub: SubmissionRow) -> MissingLinkNotice | None:
-    """Published (Upload-Post completed it) but no URL yet: the post is still PUBLISHING with `published_at` set."""
-    post = session.get(PostRow, sub.post_id)
-    campaign = session.get(CampaignRow, sub.campaign_id)
-    if (
-        post is None
-        or campaign is None
-        or post.state is not PostState.PUBLISHING
-        or post.published_at is None
-        or post.post_url is not None
-    ):
-        return None
-    clip = session.get(ClipRow, post.clip_id)
-    caption = caption_for(lineage(session, clip).candidate, post.platform) if clip is not None else ""
-    return MissingLinkNotice(
-        submission_id=sub.id,
-        post_id=post.id,
-        campaign_name=campaign.name,
-        submission_url=campaign.submission_url,
-        platform=post.platform,
-        published_at=post.published_at,
-        deadline_at=sub.deadline_at,
-        caption_start=" ".join(caption.split())[:60],
-    )
-
 
 PLATFORM_NAMES = {
     Platform.TIKTOK: "TikTok",
@@ -185,129 +133,228 @@ PLATFORM_NAMES = {
     Platform.YOUTUBE: "YouTube",
     Platform.X: "X",
 }
-PRIVATE_WARNING = "PRIVATE TEST POST (only you can see it): do NOT submit it to the campaign."
+# Where to copy a post's link when the platform has not released it to us yet.
+COPY_LINK_FROM = {
+    Platform.TIKTOK: "TikTok app > your profile > newest video > Share > Copy link",
+    Platform.INSTAGRAM: "Instagram app > your profile > newest reel > Share > Copy link",
+    Platform.YOUTUBE: "YouTube app > You > Your videos > newest > Share > Copy link",
+    Platform.X: "X app > your profile > newest post > Share > Copy link",
+}
+SETTLE = timedelta(minutes=3)  # wait for the clip's other platforms before writing the one message
+HAND_AFTER = timedelta(minutes=12)  # auto-submit had its chance (a handful of posts, 90 s apart)
+HAND_REMINDER_MINUTES = 8
 
 
-def submit_now_text(notice: SubmissionNotice, settings: Settings, *, dry_run: bool) -> str:
-    deadline = notice.deadline_at.astimezone(settings.app.tz)
-    head = "SUBMIT NOW" + (" (dry run: fake URL, do not submit)" if dry_run else "")
-    lines = [head]
-    if settings.publish_mode is PublishMode.PRIVATE and not dry_run:
-        lines.append(PRIVATE_WARNING)
-    lines += [
-        f"{notice.campaign_name} - {notice.platform.value}",
-        f"Submit here: {notice.submission_url}",
-        f"Post: {notice.post_url}",
-        f"Deadline: {deadline:%H:%M} ({settings.app.submission_window_minutes} min after publishing)",
+def _auto_ready(session: Session, settings: Settings) -> bool:
+    """The browser can submit right now (on, verified selectors, a saved login, not halted)."""
+    from clipforge.crweb.browser import Selectors, halted
+
+    cfg = settings.app.crweb
+    if not cfg.enabled or not (settings.data_dir / cfg.profile_dir).is_dir():
+        return False
+    try:
+        if not Selectors.load(Path(cfg.selectors_path)).verified:
+            return False
+    except (OSError, KeyError, TypeError):
+        return False
+    return halted(session) is None
+
+
+def _submit_outcome(session: Session, post_id: int) -> str | None:
+    return session.scalar(
+        select(CRActionRow.outcome)
+        .where(CRActionRow.kind == "submit", CRActionRow.post_id == post_id)
+        .order_by(CRActionRow.id.desc())
+        .limit(1)
+    )
+
+
+def _needs_hand(
+    session: Session, settings: Settings, post: PostRow, campaign: CampaignRow, now: datetime, auto_ready: bool
+) -> bool | None:
+    """True: the operator must submit it. False: never (test post, or auto-submit did it). None: not yet known."""
+    if post.publish_mode != PublishMode.LIVE.value:
+        return False  # dry-run and private test posts are never submitted
+    if post.published_at is None:
+        return None
+    auto = auto_ready and hosted_on(campaign.submission_url) == "contentrewards"
+    if not auto:
+        return True if post.post_url is not None or now >= post.published_at + SETTLE else None
+    outcome = _submit_outcome(session, post.id)
+    if outcome in ("failed", "halted"):
+        return True
+    if outcome in ("ok", "started", "blocked"):
+        return False if outcome != "started" else None
+    return True if now >= post.published_at + HAND_AFTER else None
+
+
+def _hand_rows(session: Session, where: Any) -> list[tuple[SubmissionRow, PostRow, CampaignRow]]:
+    return [
+        (sub, post, camp)
+        for sub, post, camp in session.execute(
+            select(SubmissionRow, PostRow, CampaignRow)
+            .join(PostRow, PostRow.id == SubmissionRow.post_id)
+            .join(CampaignRow, CampaignRow.id == SubmissionRow.campaign_id)
+            .where(SubmissionRow.state == SubmissionState.AWAITING, where)
+            .order_by(SubmissionRow.id)
+        ).all()
     ]
-    from clipforge.crweb.submit import auto_submits
-
-    if not dry_run and auto_submits(settings, notice.submission_url, made_in=notice.publish_mode):
-        lines.append("Auto-submit is on for this campaign: do not submit by hand unless a SUBMIT BY HAND alert comes.")
-    return "\n".join(lines)
 
 
-def missing_link_text(notice: MissingLinkNotice, settings: Settings, *, reminder_minutes: int | None = None) -> str:
-    """SUBMIT NOW without a URL: tells the operator to copy the link from the app and how to give it to the bot."""
+def hand_text(settings: Settings, campaign: CampaignRow, posts: list[PostRow], deadline: datetime) -> str:
     tz = settings.app.tz
-    deadline = notice.deadline_at.astimezone(tz)
-    published = notice.published_at.astimezone(tz)
-    window = settings.app.submission_window_minutes
-    where = {
-        Platform.TIKTOK: "the TikTok app, your profile, the newest video",
-        Platform.INSTAGRAM: "the Instagram app, your profile, the newest reel",
-        Platform.YOUTUBE: "YouTube Studio, the newest video",
-        Platform.X: "the X app, your profile, the newest post",
-    }[notice.platform]
+    published = min(p.published_at for p in posts if p.published_at is not None)
     lines = [
-        "SUBMIT NOW: LINK NOT AVAILABLE YET"
-        if reminder_minutes is None
-        else f"Reminder: {notice.campaign_name} ({notice.platform.value}) is not marked yet. "
-        f"{reminder_minutes} min left, and the link is still missing.",
+        f"Submit by hand: {campaign.name} clip (posted {published.astimezone(tz):%H:%M}, "
+        f"do it by {deadline.astimezone(tz):%H:%M})",
+        f"1. Open (sign in if asked): {campaign.submission_url}",
+        '2. Tap "Submit clip", paste a link below, tick the box, tap "Submit clip".',
+        "3. Repeat step 2 for each link:",
     ]
-    if settings.publish_mode is PublishMode.PRIVATE:
-        lines.append(PRIVATE_WARNING)
-    lines += [
-        f"{notice.campaign_name} - {notice.platform.value}",
-        f"{PLATFORM_NAMES[notice.platform]} published this post at {published:%H:%M} but has not released its link "
-        "yet (it can take hours).",
-        f"1. Open {where}" + (f' (caption starts "{notice.caption_start}").' if notice.caption_start else "."),
-        "2. Share, then Copy link.",
-        f"3. Send it to this bot: /posturl {notice.post_id} <the link you copied>",
-        f"Submit here: {notice.submission_url}",
-        f"Deadline: {deadline:%H:%M}, which is {window} min after it was published at {published:%H:%M}. "
-        f"The {window} minutes count from the publish time, not from when you get the link.",
-    ]
+    for post in posts:
+        name = PLATFORM_NAMES[post.platform]
+        lines.append(
+            f"   {name}: {post.post_url}"
+            if post.post_url
+            else f"   {name}: copy it from {COPY_LINK_FROM[post.platform]}"
+        )
+    lines.append("4. Tap Done.")
     return "\n".join(lines)
 
 
 async def send_submission_notices(session: Session, settings: Settings, notifier: Notifier, now: datetime) -> int:
-    """Send the Submit-now message for every live post that has none yet."""
-    pending = session.scalars(
-        select(SubmissionRow)
-        .where(SubmissionRow.state == SubmissionState.AWAITING, SubmissionRow.notice_sent_at.is_(None))
-        .order_by(SubmissionRow.id)
-    ).all()
+    """One Submit-by-hand message per clip, only for its posts that auto-submit could not submit. Posts that need
+    nothing (test posts, auto-submitted ones) are closed silently. Returns how many messages were sent."""
+    auto_ready = _auto_ready(session, settings)
+    groups: dict[int, list[tuple[SubmissionRow, PostRow, CampaignRow]]] = {}
+    for sub, post, camp in _hand_rows(session, SubmissionRow.notice_sent_at.is_(None)):
+        need = _needs_hand(session, settings, post, camp, now, auto_ready)
+        if need is False:
+            sub.notice_sent_at = now
+            sub.reminder_sent_at = now  # nothing to remind about
+        elif need:
+            groups.setdefault(post.clip_id, []).append((sub, post, camp))
     sent = 0
-    for sub in pending:
-        built = _notice(session, sub)
-        if built is None:
-            missing = _missing_link(session, sub)
-            if missing is None:
-                continue
-            await notifier.send_text(missing_link_text(missing, settings), keyboards.submit_keyboard(sub.id))
-        else:
-            notice, fake = built
-            await notifier.send_text(submit_now_text(notice, settings, dry_run=fake), keyboards.submit_keyboard(sub.id))
-        sub.notice_sent_at = now
+    for clip_id, rows in groups.items():
+        first = min(p.published_at for _s, p, _c in rows if p.published_at is not None)
+        siblings = session.scalars(
+            select(PostRow).where(
+                PostRow.clip_id == clip_id, PostRow.state.in_([PostState.QUEUED, PostState.PUBLISHING])
+            )
+        ).all()
+        waiting = [p for p in siblings if p.post_url is None and p.published_at is None]
+        if waiting and now < first + SETTLE:
+            continue  # the clip's other platforms are still going out: one message for all of them
+        deadline = min(s.deadline_at for s, _p, _c in rows)
+        text = hand_text(settings, rows[0][2], [p for _s, p, _c in rows], deadline)
+        await notifier.send_text(text, keyboards.hand_keyboard(clip_id))
+        for sub, _p, _c in rows:
+            sub.notice_sent_at = now
         session.flush()
         sent += 1
     return sent
-
-
-def reminder_due_at(settings: Settings, sub: SubmissionRow) -> datetime:
-    """deadline - (window - reminder): with the defaults 30 and 20 minutes, 20 minutes after publishing."""
-    app = settings.app
-    return sub.deadline_at - timedelta(minutes=app.submission_window_minutes - app.submission_reminder_minutes)
 
 
 async def send_reminders(session: Session, settings: Settings, notifier: Notifier, now: datetime) -> int:
-    pending = session.scalars(
-        select(SubmissionRow)
-        .where(
-            SubmissionRow.state == SubmissionState.AWAITING,
-            SubmissionRow.notice_sent_at.is_not(None),
-            SubmissionRow.reminder_sent_at.is_(None),
-        )
-        .order_by(SubmissionRow.id)
-    ).all()
+    """One reminder per clip, a few minutes before the deadline, while a Submit-by-hand is still open."""
+    groups: dict[int, list[tuple[SubmissionRow, PostRow, CampaignRow]]] = {}
+    for sub, post, camp in _hand_rows(
+        session, and_(SubmissionRow.notice_sent_at.is_not(None), SubmissionRow.reminder_sent_at.is_(None))
+    ):
+        if now >= sub.deadline_at - timedelta(minutes=HAND_REMINDER_MINUTES):
+            groups.setdefault(post.clip_id, []).append((sub, post, camp))
     sent = 0
-    for sub in pending:
-        if now < reminder_due_at(settings, sub):
-            continue
-        built = _notice(session, sub)
-        minutes = max(0, int((sub.deadline_at - now).total_seconds() // 60))
-        if built is None:
-            missing = _missing_link(session, sub)
-            if missing is None:
-                continue
-            await notifier.send_text(
-                missing_link_text(missing, settings, reminder_minutes=minutes), keyboards.submit_keyboard(sub.id)
-            )
+    for clip_id, rows in groups.items():
+        left = max(0, int((min(s.deadline_at for s, _p, _c in rows) - now).total_seconds() // 60))
+        await notifier.send_text(
+            f"Reminder: the {rows[0][2].name} clip is not submitted yet. {left} min left.",
+            keyboards.hand_keyboard(clip_id),
+        )
+        for sub, _p, _c in rows:
             sub.reminder_sent_at = now
-            session.flush()
-            sent += 1
-            continue
-        notice, fake = built
-        if fake:  # dry run: no reminder for a fake post
-            sub.reminder_sent_at = now
-            continue
-        text = f"Reminder: {notice.campaign_name} ({notice.platform.value}) is not marked yet. {minutes} min left."
-        await notifier.send_text(text + f"\n{notice.submission_url}", keyboards.submit_keyboard(sub.id))
-        sub.reminder_sent_at = now
         session.flush()
         sent += 1
     return sent
+
+
+def _hand_subs(session: Session, clip_id: int) -> list[SubmissionRow]:
+    subs = list(
+        session.scalars(
+            select(SubmissionRow)
+            .join(PostRow, PostRow.id == SubmissionRow.post_id)
+            .where(
+                PostRow.clip_id == clip_id,
+                SubmissionRow.state == SubmissionState.AWAITING,
+                SubmissionRow.notice_sent_at.is_not(None),
+            )
+        )
+    )
+    if not subs:
+        raise StaleAction("already done")
+    return subs
+
+
+def hand_done(session: Session, clip_id: int, now: datetime) -> int:
+    """Done on a Submit-by-hand message: every open submission of that clip is submitted."""
+    subs = _hand_subs(session, clip_id)
+    for sub in subs:
+        mark_submitted(session, sub.id, now)
+    return len(subs)
+
+
+def hand_missed(session: Session, clip_id: int, now: datetime) -> int:
+    subs = _hand_subs(session, clip_id)
+    for sub in subs:
+        mark_missed(session, sub.id, now)
+    return len(subs)
+
+
+# --------------------------------------------------------------------------------------------------
+# The evening result: one message after the last slot
+# --------------------------------------------------------------------------------------------------
+
+RESULT_AFTER = timedelta(minutes=35)
+
+
+def evening_result_text(session: Session, settings: Settings, row: EveningRow) -> str | None:
+    slots = [Slot.model_validate(s) for s in row.slots_json]
+    times = [s.at for s in slots]
+    if not times:
+        return None
+    posts = session.scalars(select(PostRow).where(PostRow.slot_at.in_(times))).all()
+    if not posts:
+        return "Tonight: nothing posted (no approved clips)."
+    live = [p for p in posts if p.state is PostState.LIVE or p.published_at is not None]
+    failed = [p for p in posts if p.state is PostState.FAILED]
+    clips = len({p.clip_id for p in live})
+    platforms = ", ".join(dict.fromkeys(PLATFORM_NAMES[p.platform] for p in live))
+    lines = [f"Tonight: {clips} clip{'s' if clips != 1 else ''} posted" + (f" ({platforms})." if platforms else ".")]
+    if failed:
+        lines.append("Didn't post: " + ", ".join(PLATFORM_NAMES[p.platform] for p in failed) + ".")
+    subs = session.scalars(select(SubmissionRow).where(SubmissionRow.post_id.in_([p.id for p in live]))).all()
+    real = [s for s in subs if (session.get(PostRow, s.post_id) or PostRow()).publish_mode == PublishMode.LIVE.value]
+    if real:
+        done = sum(1 for s in real if s.state is SubmissionState.SUBMITTED)
+        lines.append(f"Submitted to Content Rewards: {done} of {len(real)}.")
+    return "\n".join(lines)
+
+
+async def send_evening_result(session: Session, settings: Settings, notifier: Notifier, now: datetime) -> bool:
+    day = local_day(settings, now)
+    row = session.get(EveningRow, day)
+    if row is None or row.armed_at is None or row.skipped:
+        return False
+    slots = [Slot.model_validate(s) for s in row.slots_json]
+    if not slots or now < max(s.at for s in slots) + RESULT_AFTER:
+        return False
+    key = f"evening_result:{day.isoformat()}"
+    if get_flag(session, key) is not None:
+        return False
+    text = evening_result_text(session, settings, row)
+    if text:
+        await notifier.send_text(text)
+    set_flag(session, key, now.isoformat())
+    return True
 
 
 def _awaiting(session: Session, submission_id: int) -> SubmissionRow:

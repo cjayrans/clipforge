@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from clipforge.config import Settings
 from clipforge.db import CandidateRow, ClipRow, PostRow, ViewSnapshotRow
-from clipforge.review.views import preview_caption
+from clipforge.review.views import moment_line, preview_caption
 from clipforge.schemas import Platform
 from clipforge.track.moments import archetype_stats, fill_view_marks, moments_report, render_report
 from tests.support.factories import Factory
@@ -95,12 +95,10 @@ def test_preview_shows_the_moment_and_the_manual_check(factory: Factory, session
     )
     cand.score_reaction, cand.score_event, cand.score_setup, cand.score_absurdity = 9, 6, 7, 8
     clip = factory.clip(cand)
+    assert moment_line(cand) == "Moment: blunder | reaction 9, event 6, setup 7, absurdity 8"
     text = preview_caption(session, settings, clip)
-    assert "Moment: blunder | reaction 9, event 6, setup 7, absurdity 8" in text
-    assert text.splitlines()[-2:] == [
-        "Skip rules (score lowered): cutscene_part",
-        "CHECK BEFORE APPROVING: flagged sexual",
-    ]
+    assert text.splitlines()[-1] == "Check first: sexual"  # the only extra line Carson sees
+    assert "Skip rules" not in text
     plain = factory.clip(factory.candidate(hook="talk"))
     assert "Moment:" not in preview_caption(session, settings, plain)
     assert "CHECK" not in preview_caption(session, settings, plain)

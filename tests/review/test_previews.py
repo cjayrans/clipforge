@@ -57,9 +57,9 @@ async def test_preview_sent_once_with_review_buttons(
     (sent,) = notifier.sent
     assert sent.kind == "video"
     assert sent.path == video
-    assert f"Clip {clip.id}" in sent.text
-    assert "Hook:" in sent.text
-    assert "tiktok" in sent.text
+    assert sent.text.splitlines()[0].endswith(" s")  # "<campaign> · 35 s"
+    assert "Score" not in sent.text
+    assert "Layout" not in sent.text
     assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["ap", "rj", "nh", "sh"]
     session.expire_all()
     assert session.get(ClipRow, clip.id).review_message_id == 101  # type: ignore[union-attr]
@@ -149,15 +149,14 @@ async def test_failed_send_is_retried_next_tick(
 async def test_alerts_delivered_in_order_with_cursor(engine: Engine, notifier: FakeNotifier) -> None:
     fac = make_session_factory(engine)
     with session_scope(fac) as s:
-        alerts.raise_alert(s, "download_failed", 1, "first")
+        alerts.raise_alert(s, "download_failed", 1, "first")  # logged only (counted in the morning summary)
         s.add(EventRow(entity="clip", entity_id="1", to_state="approved", detail="not an alert"))
         costs.pause(s, "monthly cap")
-        alerts.raise_alert(s, "no_speech", 2, "second")
-    assert await deliver_pending_alerts(fac, notifier) == 3
+        alerts.raise_alert(s, alerts.CAMPAIGN_CLOSED, "campaign:2", "Boeshi: Content Rewards stopped taking clips.")
+    assert await deliver_pending_alerts(fac, notifier) == 2
     assert notifier.texts == [
-        "Alert (download_failed): first",
-        "Pipeline paused: monthly cap",
-        "Alert (no_speech): second",
+        "Monthly AI spending limit reached: clip-making is paused. Ask Claude if you want to raise it.",
+        "Boeshi: Content Rewards stopped taking clips.",
     ]
     assert await deliver_pending_alerts(fac, notifier) == 0
     with session_scope(fac) as s:
@@ -167,8 +166,8 @@ async def test_alerts_delivered_in_order_with_cursor(engine: Engine, notifier: F
 async def test_alert_delivery_failure_keeps_the_alert_for_retry(engine: Engine, notifier: FakeNotifier) -> None:
     fac = make_session_factory(engine)
     with session_scope(fac) as s:
-        alerts.raise_alert(s, "x", 1, "a")
-        alerts.raise_alert(s, "y", 2, "b")
+        alerts.raise_alert(s, alerts.CAMPAIGN_CLOSED, 1, "a")
+        alerts.raise_alert(s, alerts.CAMPAIGN_CLOSED, 2, "b")
     notifier.fail = True
     assert await deliver_pending_alerts(fac, notifier) == 0
     notifier.fail = False
@@ -225,8 +224,7 @@ async def test_ingest_alerts_reach_the_operator(engine: Engine, notifier: FakeNo
             s, ingest_alerts.HOST_REFUSED, 7, "download refused: https://www.youtube.com/watch?v=abc&token=secret"
         )
         ingest_alerts.alert_operator(s, ingest_alerts.NO_SPEECH, 8, "source 8 has 4 words per minute")
-    assert await deliver_pending_alerts(fac, notifier) == 2
-    assert notifier.texts == [
-        "Alert (host_refused): download refused: https://www.youtube.com/watch?…",
-        "Alert (no_speech): source 8 has 4 words per minute",
-    ]
+        ev = s.scalars(select(EventRow).where(EventRow.to_state == ingest_alerts.HOST_REFUSED)).one()
+        assert "secret" not in ev.detail
+    assert await deliver_pending_alerts(fac, notifier) == 1  # no_speech is logged only
+    assert notifier.texts == [alerts.TELEGRAM_KINDS[ingest_alerts.HOST_REFUSED]]

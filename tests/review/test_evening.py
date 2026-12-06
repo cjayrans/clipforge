@@ -18,7 +18,6 @@ from clipforge.review.evening import (
     arm_time,
     mark_missed,
     mark_submitted,
-    reminder_due_at,
     send_arm_message,
     send_reminders,
     send_submission_notices,
@@ -70,10 +69,9 @@ async def test_arm_message_sent_once_in_its_window(
     assert await send_arm_message(session, settings, notifier, ARM_AT)
     assert not await send_arm_message(session, settings, notifier, ARM_AT + timedelta(minutes=1))
     (sent,) = notifier.sent
-    assert "arm to publish" in sent.text
+    assert sent.text.startswith("Tonight: 1 clip ready. Post them?")
     assert "20:10" in sent.text
-    assert f"clip {clip.id}" in sent.text
-    assert "20:40  empty" in sent.text
+    assert "20:40" not in sent.text  # empty slots are not listed
     assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["arm", "skp"]
     assert callback_data(sent.keyboard)[0] == f"arm:{DAY.isoformat()}"
     evening = session.get(EveningRow, DAY)
@@ -155,83 +153,128 @@ def test_cannot_arm_a_skipped_evening(factory: Factory, session: Session, settin
 # --- the whole evening, through the real dispatcher -----------------------------------------------------------------
 
 
-async def test_full_evening_dry_run(
+async def test_full_evening_dry_run_sends_no_submit_message(
     factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
+    """Dry-run (and private) posts are never submitted: they are closed silently, no Telegram message."""
     approved_clip(factory, session)
     await send_arm_message(session, settings, notifier, ARM_AT)
     arm_evening(session, settings, ARM_AT + timedelta(minutes=1), day=DAY)
     dispatch_due_slots(session, settings, FIRST_SLOT)
-
-    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 2
     assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 0
-    notices = notifier.sent[1:]
-    assert len(notices) == 2
-    text = notices[0].text
-    assert text.startswith("SUBMIT NOW (dry run")
-    assert "Test Campaign" in text
-    assert "https://contentrewards.com/c/test-" in text
-    assert "https://example.invalid/" in text
-    assert "Deadline: 20:40" in text  # published 20:10 + 30 min
-    assert [keyboards.decode(d)[0] for d in callback_data(notices[0].keyboard)] == ["sub", "mis"]
+    assert len(notifier.sent) == 1  # the arm message only
     for sub in session.scalars(select(SubmissionRow)):
         assert sub.notice_sent_at == FIRST_SLOT
 
 
-async def test_failed_notice_is_retried(
-    factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
-) -> None:
-    from clipforge.review.notify import NotifyError
-
-    approved_clip(factory, session)
-    arm_evening(session, settings, ARM_AT)
-    dispatch_due_slots(session, settings, FIRST_SLOT)
-    notifier.fail = True
-    with pytest.raises(NotifyError):
-        await send_submission_notices(session, settings, notifier, FIRST_SLOT)
-    assert all(s.notice_sent_at is None for s in session.scalars(select(SubmissionRow)))
-    notifier.fail = False
-    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 2
+def live_post(
+    factory: Factory, session: Session, clip: ClipRow, platform: Platform, published: datetime, *, url: bool = True
+) -> tuple[PostRow, SubmissionRow]:
+    post = factory.post(clip, platform, publish_mode="live")
+    transition(session, post, PostState.PUBLISHING)
+    post.published_at = published
+    if url:
+        post.post_url = f"https://example.com/{platform.value}/1"
+        transition(session, post, PostState.LIVE)
+    return post, factory.submission(post, deadline_at=published + timedelta(minutes=30))
 
 
 def live_submission(factory: Factory, session: Session, published: datetime) -> SubmissionRow:
-    post = factory.post(factory.clip(), Platform.TIKTOK)
-    transition(session, post, PostState.PUBLISHING)
-    post.post_url = "https://www.tiktok.com/@u/video/1"
-    post.published_at = published
-    transition(session, post, PostState.LIVE)
-    return factory.submission(post, deadline_at=published + timedelta(minutes=30))
+    return live_post(factory, session, factory.clip(), Platform.TIKTOK, published)[1]
 
 
-async def test_reminder_fires_20_minutes_after_publishing_once(
+async def test_one_hand_message_per_clip_with_every_link_in_eastern_time(
     factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
-    sub = live_submission(factory, session, FIRST_SLOT)
+    clip = factory.clip()
+    live_post(factory, session, clip, Platform.TIKTOK, FIRST_SLOT)
+    live_post(factory, session, clip, Platform.INSTAGRAM, FIRST_SLOT)
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 1
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT) == 0
+    (msg,) = notifier.sent
+    assert msg.text.startswith("Submit by hand:")
+    assert "posted 20:10, do it by 20:40" in msg.text
+    assert "https://example.com/tiktok/1" in msg.text
+    assert "https://example.com/instagram/1" in msg.text
+    assert "https://contentrewards.com/c/campaigns/" in msg.text
+    assert "UTC" not in msg.text
+    assert len(msg.text.splitlines()) <= 8
+    assert callback_data(msg.keyboard) == [f"hd:{clip.id}", f"hm:{clip.id}"]
+
+
+async def test_hand_message_waits_for_the_clips_other_platforms(
+    factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
+) -> None:
+    clip = factory.clip()
+    live_post(factory, session, clip, Platform.TIKTOK, FIRST_SLOT)
+    other = factory.post(clip, Platform.INSTAGRAM, publish_mode="live")
+    transition(session, other, PostState.PUBLISHING)  # still uploading
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT + timedelta(minutes=1)) == 0
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT + timedelta(minutes=3)) == 1
+
+
+async def test_no_hand_message_while_auto_submit_can_still_do_it(
+    factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from clipforge.crweb import pace
+    from clipforge.review import evening
+
+    monkeypatch.setattr(evening, "_auto_ready", lambda _s, _settings: True)
+    clip = factory.clip()
+    ok_post, ok_sub = live_post(factory, session, clip, Platform.TIKTOK, FIRST_SLOT)
+    bad_post, _ = live_post(factory, session, clip, Platform.INSTAGRAM, FIRST_SLOT)
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT + timedelta(minutes=2)) == 0
+    pace.record(session, "submit", "https://contentrewards.com/c/campaigns/x", "ok", post_id=ok_post.id)
+    pace.record(session, "submit", "https://contentrewards.com/c/campaigns/x", "failed", post_id=bad_post.id)
+    assert await send_submission_notices(session, settings, notifier, FIRST_SLOT + timedelta(minutes=3)) == 1
+    (msg,) = notifier.sent
+    assert "instagram" in msg.text
+    assert "tiktok/1" not in msg.text
+    assert ok_sub.notice_sent_at is not None  # closed silently
+
+
+async def test_reminder_once_per_clip_before_the_deadline(
+    factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
+) -> None:
+    clip = factory.clip()
+    live_post(factory, session, clip, Platform.TIKTOK, FIRST_SLOT)
+    live_post(factory, session, clip, Platform.INSTAGRAM, FIRST_SLOT)
     await send_submission_notices(session, settings, notifier, FIRST_SLOT)
-    assert reminder_due_at(settings, sub) == FIRST_SLOT + timedelta(minutes=20)
-    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=19)) == 0
-    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=20)) == 1
     assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=21)) == 0
-    reminder = notifier.sent[-1]
-    assert reminder.text.startswith("Reminder:")
-    assert "10 min left" in reminder.text
-    assert sub.reminder_sent_at == FIRST_SLOT + timedelta(minutes=20)
+    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=22)) == 1
+    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=23)) == 0
+    assert notifier.sent[-1].text.startswith("Reminder:")
+    assert "8 min left" in notifier.sent[-1].text
 
 
-async def test_no_reminder_once_marked(
+async def test_no_reminder_once_marked_or_before_the_message(
     factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
     sub = live_submission(factory, session, FIRST_SLOT)
+    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=25)) == 0  # no message yet
     await send_submission_notices(session, settings, notifier, FIRST_SLOT)
     mark_submitted(session, sub.id, FIRST_SLOT + timedelta(minutes=5))
     assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=25)) == 0
 
 
-async def test_no_reminder_before_the_notice_or_for_fake_posts(
+async def test_evening_result_once_after_the_last_slot(
     factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
-    live_submission(factory, session, FIRST_SLOT)
-    assert await send_reminders(session, settings, notifier, FIRST_SLOT + timedelta(minutes=25)) == 0  # no notice yet
+    from clipforge.review.evening import send_evening_result
+
+    clip = approved_clip(factory, session)
+    arm_evening(session, settings, ARM_AT, day=DAY)
+    slot_at = FIRST_SLOT
+    post, sub = live_post(factory, session, clip, Platform.TIKTOK, slot_at)
+    post.slot_at = slot_at
+    mark_submitted(session, sub.id, slot_at + timedelta(minutes=5))
+    last = FIRST_SLOT + timedelta(minutes=30)  # 20:40
+    assert not await send_evening_result(session, settings, notifier, last + timedelta(minutes=34))
+    assert await send_evening_result(session, settings, notifier, last + timedelta(minutes=35))
+    assert not await send_evening_result(session, settings, notifier, last + timedelta(minutes=36))
+    text = notifier.sent[-1].text
+    assert text.startswith("Tonight: 1 clip posted (TikTok).")
+    assert "Submitted to Content Rewards: 1 of 1." in text
 
 
 # --- Submitted / Missed --------------------------------------------------------------------------------------------
@@ -283,7 +326,7 @@ def deps(settings: Settings, engine: Engine, notifier: FakeNotifier, monkeypatch
 async def test_arm_and_skip_buttons(deps: BotDeps, session: Session) -> None:
     arm = make_update(111, keyboards.encode(keyboards.ARM, DAY.isoformat()))
     await on_callback(arm, make_context(deps))
-    arm.callback_query.answer.assert_awaited_once_with("Armed")
+    arm.callback_query.answer.assert_awaited_once_with("Posting tonight")
     session.expire_all()
     row = session.get(EveningRow, DAY)
     assert row is not None

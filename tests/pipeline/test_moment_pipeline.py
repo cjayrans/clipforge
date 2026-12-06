@@ -20,7 +20,7 @@ from clipforge.pipeline import PipelineDeps, _candidate_model, run_once
 from clipforge.rank.media_signals import MediaSignals
 from clipforge.rank.profile import SignalRules
 from clipforge.rank.vision import Frame
-from clipforge.review.views import preview_caption
+from clipforge.review.views import moment_line, preview_caption, vision_line
 from clipforge.schemas import ClipState, SourceStatus
 from tests.rank.anthropic_mock import FakeAnthropic
 from tests.rank.moment_fakes import REACTION_SCRIPT, echo_moments, loudness, motion, transcript
@@ -129,9 +129,13 @@ def test_moment_campaign_stores_calibration_fields(
         clip = s.scalars(select(ClipRow).order_by(ClipRow.id)).first()
         assert clip is not None
         assert clip.state is ClipState.PENDING_REVIEW
-        caption = preview_caption(s, pipe_settings, clip)
-        assert "Moment: blunder (found by signals) | hook 8, arc 7, arousal 8, send 7, clarity 7, density 6" in caption
-        assert "Frames: gameplay; event yes, payoff yes, reaction yes" in caption
+        cand = s.get(CandidateRow, clip.candidate_id)
+        assert cand is not None
+        assert (
+            moment_line(cand)
+            == "Moment: blunder (found by signals) | hook 8, arc 7, arousal 8, send 7, clarity 7, density 6"
+        )
+        assert vision_line(cand.vision_json).startswith("Frames: gameplay; event yes, payoff yes, reaction yes")
 
 
 def test_failed_media_signals_still_rank_on_the_transcript(
@@ -208,7 +212,7 @@ def test_flagged_clip_still_waits_for_review_with_a_manual_check_line(
         assert clips
         for clip in clips:
             assert clip.state is ClipState.PENDING_REVIEW  # flagged, not rejected, and not approved
-            assert "CHECK BEFORE APPROVING: flagged sexual" in preview_caption(s, pipe_settings, clip)
+            assert "Check first: sexual" in preview_caption(s, pipe_settings, clip)
         assert all(r.review_flags == ["sexual"] for r in s.scalars(select(CandidateRow)))
 
 

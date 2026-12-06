@@ -40,6 +40,7 @@ EXPECTED_JOBS = {
     # finder-v3
     "campaign_discovery",
     "cr_submit",
+    "cr_preflight",
     "cr_rejections",
     "chat_watch",
     "weekly_gaps",
@@ -267,7 +268,7 @@ def test_evening_jobs_end_to_end(
     worker.job_arm_message(make_ctx(settings, engine, notifier, ARM_AT))
     worker.job_arm_message(make_ctx(settings, engine, notifier, ARM_AT + timedelta(minutes=1)))
     assert len(notifier.sent) == 1  # one Arm message per evening
-    assert "arm to publish" in notifier.texts[0]
+    assert "Post them?" in notifier.texts[0]
 
     from clipforge.review.evening import arm_evening
 
@@ -281,13 +282,13 @@ def test_evening_jobs_end_to_end(
     assert {p.state for p in posts} == {PostState.LIVE}
 
     worker.job_url_poller(make_ctx(settings, engine, notifier, FIRST_SLOT))
-    notices = [t for t in notifier.texts if t.startswith("SUBMIT NOW")]
-    assert len(notices) == 2
     worker.job_url_poller(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(seconds=30)))
-    assert len([t for t in notifier.texts if t.startswith("SUBMIT NOW")]) == 2  # not repeated
     worker.job_submit_reminders(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(minutes=21)))
+    assert len(notifier.sent) == 1  # dry run: only the Arm message, no submit messages for fake posts
     session.expire_all()
     assert all(s.notice_sent_at is not None for s in session.scalars(select(SubmissionRow)))
+    worker.job_submit_reminders(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(minutes=65)))
+    assert notifier.texts[-1].startswith("Tonight: 1 clip posted")  # one result message after the last slot
 
 
 def test_unarmed_evening_is_skipped_by_the_dispatcher_job(

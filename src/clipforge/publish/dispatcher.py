@@ -26,6 +26,7 @@ import logging
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -77,6 +78,7 @@ from clipforge.schemas import (
     PublishResult,
     RenderManifest,
     Slot,
+    hosted_on,
 )
 
 log = logging.getLogger(__name__)
@@ -136,14 +138,27 @@ def get_or_create_evening(session: Session, settings: Settings, day: date) -> Ev
 # --------------------------------------------------------------------------------------------------
 
 
+def submission_page_problem(url: str) -> str | None:
+    """Why a campaign's submission link cannot take a clip, or None. A contentrewards.com link must be the campaign's
+    own page (/c/campaigns/<id>), not the directory a campaign was first seen in: a clip posted for it could never be
+    submitted (2026-12-05)."""
+    if hosted_on(url) != "contentrewards":
+        return None
+    if not urlsplit(url).path.startswith("/c/campaigns/"):
+        return "its Content Rewards link is not a campaign page (not joined?)"
+    return None
+
+
 def approved_queue(session: Session, settings: Settings) -> list[QueuedClip]:
-    """APPROVED clips with a fresh operator approval whose campaign is active, as queue entries."""
+    """APPROVED clips with a fresh operator approval whose campaign is active and can take submissions."""
     queue: list[QueuedClip] = []
     for clip in session.scalars(select(ClipRow).where(ClipRow.state == ClipState.APPROVED)):
         if clip.account_set not in settings.app.account_sets:
             continue
         lin = lineage(session, clip)
         if lin.campaign.status is not CampaignStatus.ACTIVE:
+            continue
+        if submission_page_problem(lin.campaign.submission_url) is not None:
             continue
         try:
             approval = assert_human_approved(approvals_for(session, clip.id), clip.rendered_at)

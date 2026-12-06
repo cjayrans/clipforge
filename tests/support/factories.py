@@ -34,7 +34,7 @@ def campaign_in(**overrides: Any) -> CampaignIn:
         "marketplace": "content_rewards",
         "name": f"Test Campaign {n}",
         "url": f"https://contentrewards.com/c/test-{n}",
-        "submission_url": f"https://contentrewards.com/c/test-{n}/submit",
+        "submission_url": f"https://contentrewards.com/c/campaigns/test-{n}",
         "cpm_usd": 1.0,
         "allowed_platforms": ["tiktok", "instagram"],
     }

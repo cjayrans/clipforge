@@ -44,8 +44,64 @@ DISCOVERY = "discovery"  # nightly discovery summary / join buttons
 CR_AUTOMATION_HALTED = "cr_automation_halted"  # CAPTCHA, login prompt or unexpected page: no retry
 CR_SUBMIT_FAILED = "cr_submit_failed"  # submit by hand
 CAMPAIGN_PAUSED = "campaign_paused"  # a rule we cannot support was found after joining
+CAMPAIGN_CLOSED = "campaign_closed"  # Content Rewards stopped taking clips (out of budget, paused, not joined)
 NO_NEW_FOOTAGE = "no_new_footage"
 GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
+
+# What reaches Telegram (2026-12-06, Carson: only what he must see, in plain words). Every other kind is stored as an
+# events row and logged; the morning summary counts them. kind -> fixed text, or None to send the alert's own text
+# (only kinds whose raise site writes a plain message).
+TELEGRAM_KINDS: dict[str, str | None] = {
+    CAMPAIGN_CLOSED: None,
+    WORKER_STALE: "Clipforge is not running, so tonight's clips will not post. Make sure the laptop is awake and "
+    "Docker is open.",
+    GEMINI_FREE_TIER: "The AI that watches streams has a billing problem, so no new clips tonight. "
+    "Ask Claude to check.",
+    DISCOVERY: None,  # sent only when a campaign was joined (discover/service.py)
+    "host_refused": "A footage link was refused: we never download from YouTube, Kick or other platforms. "
+    "Nothing for you to do.",  # CLAUDE.md: refuse and alert (ingest.alerts.HOST_REFUSED)
+}
+# Real failures counted in the morning summary (not routine notices like vod_queued or post_url_ready).
+PROBLEM_KINDS = frozenset(
+    {
+        JOB_FAILED,
+        PIPELINE_STAGE_FAILED,
+        RANK_EMPTY,
+        RENDER_FAILED,
+        RERENDER_FAILED,
+        PUBLISH_FAILED,
+        PUBLISH_UNKNOWN,
+        GATE_REFUSED,
+        SLOT_MISSED,
+        CHAT_STOPPED,
+        CR_AUTOMATION_HALTED,
+        PREVIEW_TOO_BIG,
+        SOURCE_SPEND_CAP,
+    }  # fmt: skip
+)
+# Every halt is sent (invariant 14), in plain words; submissions fall back to Submit-by-hand messages meanwhile.
+HALT_TEXT = (
+    "Content Rewards signed the bot out (or showed a CAPTCHA), so clips can't be submitted automatically. "
+    "Ask Claude to fix it."
+)
+HALT_OTHER_TEXT = (
+    "Auto-submit to Content Rewards stopped on a page it did not expect. Until Claude fixes it, you'll get "
+    "Submit-by-hand messages instead."
+)
+
+
+def telegram_text(kind: str, detail: str) -> str | None:
+    """The message the operator gets for an alert, or None when it is only logged."""
+    if kind == CR_AUTOMATION_HALTED:
+        head = detail.split(":", 1)[0]
+        if head.endswith("(busy)"):
+            return None  # another browser session was running: nothing is wrong
+        return HALT_TEXT if head.endswith(("(login_prompt)", "(captcha)")) else HALT_OTHER_TEXT
+    if kind not in TELEGRAM_KINDS:
+        return None
+    fixed = TELEGRAM_KINDS[kind]
+    return fixed if fixed is not None else detail
+
 
 _URL_QUERY_RE = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s?#]+)\?[^\s#]*", re.IGNORECASE)
 

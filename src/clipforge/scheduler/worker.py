@@ -48,7 +48,7 @@ from clipforge.db.migrate import upgrade
 from clipforge.publish.dispatcher import dispatch_due_slots, poll_pending_posts
 from clipforge.publish.upload_post import UploadPostClient
 from clipforge.review import alerts
-from clipforge.review.evening import send_arm_message, send_reminders, send_submission_notices
+from clipforge.review.evening import send_arm_message, send_evening_result, send_reminders, send_submission_notices
 from clipforge.review.notify import Notifier, clip_text, notifier_from_settings, run_sync
 from clipforge.review.service import get_flag, set_flag
 from clipforge.track.learning import run_weekly_learning
@@ -113,13 +113,15 @@ def _send_notices(ctx: WorkerContext) -> None:
 def job_url_poller(ctx: WorkerContext) -> None:
     with session_scope(ctx.factory) as session:
         poll_pending_posts(session, ctx.settings, ctx.clock(), client=ctx.upload_client)
-    _send_notices(ctx)  # Submit-now goes out as soon as a URL (real or dry-run) exists
+    _send_notices(ctx)  # Submit-by-hand goes out only when auto-submit could not do it
 
 
 def job_submit_reminders(ctx: WorkerContext) -> None:
     _send_notices(ctx)  # safety net if the poller's send failed
     with session_scope(ctx.factory) as session:
         run_sync(send_reminders(session, ctx.settings, ctx.notifier, ctx.clock()))
+    with session_scope(ctx.factory) as session:
+        run_sync(send_evening_result(session, ctx.settings, ctx.notifier, ctx.clock()))
 
 
 def job_arm_message(ctx: WorkerContext) -> None:
@@ -168,7 +170,17 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
     if run_once is None:
         log.info("nightly_pipeline: clipforge.pipeline.run_once is not available yet (Phase 2); skipping")
         return
-    run_once(ctx.settings)
+    started = ctx.clock()
+    try:
+        run_once(ctx.settings)
+    finally:
+        from datetime import timedelta
+
+        from clipforge.review.deliver import morning_summary_text
+
+        with session_scope(ctx.factory) as session:
+            text = morning_summary_text(session, started - timedelta(hours=4))
+        run_sync(ctx.notifier.send_text(text))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -201,6 +213,17 @@ def job_cr_submit(ctx: WorkerContext) -> None:
     from clipforge.crweb.submit import submit_due
 
     submit_due(ctx.settings, ctx.factory, browser=Browser(ctx.settings, ctx.factory), now=ctx.clock())
+
+
+def job_cr_preflight(ctx: WorkerContext) -> None:
+    """Every 60 s around noon and before the first slot: does each campaign with clips waiting still take
+    submissions? A closed one is closed here, before anything is posted for it."""
+    if not ctx.settings.app.crweb.enabled:
+        return
+    from clipforge.crweb.browser import Browser
+    from clipforge.crweb.preflight import run_preflight
+
+    run_preflight(ctx.settings, ctx.factory, browser=Browser(ctx.settings, ctx.factory), now=ctx.clock())
 
 
 def job_cr_rejections(ctx: WorkerContext) -> None:
@@ -304,6 +327,7 @@ def build_jobs(settings: Settings) -> list[JobSpec]:
         # finder-v3
         JobSpec("campaign_discovery", discovery_trigger(), job_campaign_discovery, daily),
         JobSpec("cr_submit", every(60), job_cr_submit),
+        JobSpec("cr_preflight", every(60), job_cr_preflight),
         JobSpec("cr_rejections", cron(day_of_week="sat", hour=7, minute=30), job_cr_rejections, daily),
         JobSpec("chat_watch", every(300), job_chat_watch),
         JobSpec("weekly_gaps", cron(day_of_week="sun", hour=9, minute=0), job_weekly_gaps, daily),
