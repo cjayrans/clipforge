@@ -209,8 +209,8 @@ async def test_hook_runner_answers_at_once_and_finishes_in_the_background(
     deps.clock = Clock(APPROVE_AT)
     runner = ReviewHookRunner(pipe_settings, db, deps)
     reply = await runner.new_hook(reviewed)
-    assert "new preview follows" in reply
-    assert "already being re-rendered" in await runner.new_hook(reviewed)  # double tap while it runs
+    assert "new video comes here in a few minutes" in reply
+    assert "Already working on that clip" in await runner.new_hook(reviewed)  # double tap while it runs
     await asyncio.gather(*runner.tasks)
     assert _clip(db, reviewed).state is ClipState.PENDING_REVIEW
     assert reviewed not in runner.busy

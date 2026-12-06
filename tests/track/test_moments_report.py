@@ -97,7 +97,7 @@ def test_preview_shows_the_moment_and_the_manual_check(factory: Factory, session
     clip = factory.clip(cand)
     assert moment_line(cand) == "Moment: blunder | reaction 9, event 6, setup 7, absurdity 8"
     text = preview_caption(session, settings, clip)
-    assert text.splitlines()[-1] == "Check first: sexual"  # the only extra line Carson sees
+    assert "flagged for possible sexual content" in text
     assert "Skip rules" not in text
     plain = factory.clip(factory.candidate(hook="talk"))
     assert "Moment:" not in preview_caption(session, settings, plain)

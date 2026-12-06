@@ -1486,7 +1486,7 @@ class ReviewHookRunner:
 
     async def _start(self, clip_id: int, kind: RerenderKind) -> str:
         if clip_id in self.busy:
-            return f"Clip {clip_id} is already being re-rendered."
+            return "Already working on that clip; the new video comes in a few minutes."
         self.busy.add(clip_id)
         try:
             job = await asyncio.to_thread(begin_rerender, self.settings, self.factory, clip_id, kind, self.deps.clock())
@@ -1499,11 +1499,8 @@ class ReviewHookRunner:
         task = asyncio.create_task(self._finish(job))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        what = "a new hook" if kind == "new_hook" else "a 20% shorter cut"
-        return (
-            f"Clip {clip_id}: making {what}. The new preview follows in a few minutes; "
-            "the buttons on the old preview no longer work."
-        )
+        what = "new text on screen" if kind == "new_hook" else "a shorter version"
+        return f"Making {what}. The new video comes here in a few minutes; use the buttons on that one."
 
     async def _finish(self, job: RerenderJob) -> None:
         try:

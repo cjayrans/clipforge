@@ -56,14 +56,14 @@ def test_morning_summary_counts_new_clips_and_logged_problems(factory: Factory, 
     for ev in session.query(EventRow):
         ev.at = since + timedelta(hours=1)
     text = morning_summary_text(session, since)
-    assert text.startswith("Good morning: 1 clip to review")
-    assert "1 problem logged overnight" in text
+    assert text.startswith("1 new clip below. Tap Approve")
+    assert "1 thing went wrong overnight" in text
     assert "ValueError" not in text
 
 
 def test_morning_summary_without_campaigns_says_why(session: Session) -> None:
     text = morning_summary_text(session, datetime(2026, 11, 23, tzinfo=UTC))
-    assert text.startswith("No clips today: no active campaign.")
+    assert text.startswith("No clips today: no campaign is active.")
 
 
 async def test_done_marks_every_platform_of_the_clip(

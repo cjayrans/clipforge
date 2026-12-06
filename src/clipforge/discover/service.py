@@ -318,10 +318,11 @@ def run_discovery(
     if joined and not dry_run:  # Telegram only hears about discovery when something changed for it
         with session_scope(factory) as s:
             for c in joined:
-                rate = f" (${c.rate:.2f} per 1,000 views)" if c.rate is not None else ""
+                rate = f" (pays ${c.rate:.2f} per 1,000 views)" if c.rate is not None else ""
                 alerts.raise_alert(
                     s, alerts.DISCOVERY, "discovery",
-                    f"New campaign joined: {c.listing.title}{rate}. Its streams get clipped from tonight.",
+                    f"I joined a new campaign: {c.listing.title}{rate}. Nothing for you to do: its clips will show "
+                    "up here for you to approve.",
                 )  # fmt: skip
     return report
 

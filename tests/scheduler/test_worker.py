@@ -268,7 +268,7 @@ def test_evening_jobs_end_to_end(
     worker.job_arm_message(make_ctx(settings, engine, notifier, ARM_AT))
     worker.job_arm_message(make_ctx(settings, engine, notifier, ARM_AT + timedelta(minutes=1)))
     assert len(notifier.sent) == 1  # one Arm message per evening
-    assert "Post them?" in notifier.texts[0]
+    assert notifier.texts[0].startswith("Ready to post tonight")
 
     from clipforge.review.evening import arm_evening
 
@@ -311,10 +311,11 @@ def test_report_jobs_write_files_and_send_the_text(
     saturday = datetime(2026, 11, 28, 13, 0, tzinfo=UTC)
     worker.job_weekly_report(make_ctx(settings, engine, notifier, saturday))
     assert (settings.reports_dir / "weekly-2026-W48.md").exists()
-    assert notifier.texts[-1].startswith("# Weekly digest 2026-W48")
+    assert notifier.texts[-1].startswith("Last 7 days:")  # plain lines; the full digest is the file
+    sent = len(notifier.texts)
     worker.job_monthly_report(make_ctx(settings, engine, notifier, datetime(2026, 12, 6, 13, 0, tzinfo=UTC)))
     assert (settings.reports_dir / "monthly-2026-11.md").exists()
-    assert notifier.texts[-1].startswith("# Monthly report 2026-11")
+    assert len(notifier.texts) == sent  # the monthly report is a file only
     worker.job_weekly_learning(make_ctx(settings, engine, notifier, saturday))
     worker.job_youtube_views(make_ctx(settings, engine, notifier, saturday))  # no key: does nothing
 

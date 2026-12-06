@@ -87,19 +87,14 @@ def skip_from_button(session: Session, settings: Settings, now: datetime, *, day
 def arm_message_text(session: Session, settings: Settings, day: date, slots: list[Slot]) -> str:
     tz = settings.app.tz
     filled = [s for s in slots if s.clip_id is not None]
-    if not filled:
-        times = ", ".join(f"{s.at.astimezone(tz):%H:%M}" for s in slots)
-        return (
-            f"Tonight ({times}): no clips approved yet. Tap Post tonight anyway: clips you approve later still go out."
-        )
-    lines = [f"Tonight: {len(filled)} clip{'s' if len(filled) != 1 else ''} ready. Post them?"]
+    lines = [f"Ready to post tonight: {len(filled)} clip{'s' if len(filled) != 1 else ''}."]
     for slot in filled:
         clip = session.get(ClipRow, slot.clip_id)
         if clip is not None:
             lin = lineage(session, clip)
-            lines.append(
-                f"{slot.at.astimezone(tz):%H:%M}  {lin.campaign.name}: {lin.candidate.hook or ''}".rstrip(": ")
-            )
+            hook = f' "{lin.candidate.hook}"' if lin.candidate.hook else ""
+            lines.append(f"{slot.at.astimezone(tz):%H:%M}  {lin.campaign.name}:{hook}")
+    lines.append("Tap Post tonight to post them, or Skip tonight to wait until tomorrow.")
     return "\n".join(lines)
 
 
@@ -113,9 +108,12 @@ async def send_arm_message(session: Session, settings: Settings, notifier: Notif
     row = session.get(EveningRow, day)
     if row is not None and (row.arm_message_id is not None or row.armed_at is not None or row.skipped):
         return False
+    queue = approved_queue(session, settings)
+    if not queue:
+        return False  # nothing to post: no message (it goes out as soon as a clip is approved, until the first slot)
     row = get_or_create_evening(session, settings, day)
     # Show which approved clips would take which slot (not stored: assignment happens when armed).
-    shown = assign_clips([Slot.model_validate(s) for s in row.slots_json], approved_queue(session, settings))
+    shown = assign_clips([Slot.model_validate(s) for s in row.slots_json], queue)
     text = arm_message_text(session, settings, day, shown)
     message_id = await notifier.send_text(text, keyboards.arm_keyboard(day))
     row.arm_message_id = message_id or 0  # 0 = sent without a Telegram id (not configured): do not resend
@@ -135,10 +133,10 @@ PLATFORM_NAMES = {
 }
 # Where to copy a post's link when the platform has not released it to us yet.
 COPY_LINK_FROM = {
-    Platform.TIKTOK: "TikTok app > your profile > newest video > Share > Copy link",
-    Platform.INSTAGRAM: "Instagram app > your profile > newest reel > Share > Copy link",
-    Platform.YOUTUBE: "YouTube app > You > Your videos > newest > Share > Copy link",
-    Platform.X: "X app > your profile > newest post > Share > Copy link",
+    Platform.TIKTOK: "open TikTok, tap Profile, open your newest video, tap Share, tap Copy link",
+    Platform.INSTAGRAM: "open Instagram, tap your profile picture, open your newest reel, tap Share, tap Copy link",
+    Platform.YOUTUBE: "open YouTube, tap You, tap Your videos, open the newest, tap Share, tap Copy link",
+    Platform.X: "open X, tap your profile, open your newest post, tap Share, tap Copy link",
 }
 SETTLE = timedelta(minutes=3)  # wait for the clip's other platforms before writing the one message
 HAND_AFTER = timedelta(minutes=12)  # auto-submit had its chance (a handful of posts, 90 s apart)
@@ -201,24 +199,36 @@ def _hand_rows(session: Session, where: Any) -> list[tuple[SubmissionRow, PostRo
     ]
 
 
+def _link_lines(post: PostRow) -> list[str]:
+    if post.post_url:
+        return [post.post_url]
+    name = PLATFORM_NAMES[post.platform]
+    return [f"({name} hasn't given us this link yet. Get it yourself: {COPY_LINK_FROM[post.platform]}.)"]
+
+
 def hand_text(settings: Settings, campaign: CampaignRow, posts: list[PostRow], deadline: datetime) -> str:
+    """Step by step, nothing to work out (Carson, 2026-12-06: name every button, show every link where it is used).
+    Labels match the Content Rewards page as read on 2026-12-03 (config/crweb_selectors.yaml)."""
     tz = settings.app.tz
-    published = min(p.published_at for p in posts if p.published_at is not None)
+    n = len(posts)
+    links = "1 link" if n == 1 else f"{n} links"
     lines = [
-        f"Submit by hand: {campaign.name} clip (posted {published.astimezone(tz):%H:%M}, "
-        f"do it by {deadline.astimezone(tz):%H:%M})",
-        f"1. Open (sign in if asked): {campaign.submission_url}",
-        '2. Tap "Submit clip", paste a link below, tick the box, tap "Submit clip".',
-        "3. Repeat step 2 for each link:",
+        f"ACTION NEEDED by {deadline.astimezone(tz):%H:%M}: auto-submit didn't work, so submit tonight's "
+        f"{campaign.name} clip yourself ({links}).",
+        "",
+        "1. Tap this link to open the campaign (sign in if it asks):",
+        campaign.submission_url,
+        '2. On that page, tap the "Submit clip" button. A box opens.',
+        "3. Copy this link (press and hold it, then tap Copy):",
+        *_link_lines(posts[0]),
+        '4. Paste it into the "Clip link" box.',
+        '5. Tick the box "I\'ve read the requirements".',
+        '6. Tap "Submit clip".',
     ]
-    for post in posts:
-        name = PLATFORM_NAMES[post.platform]
-        lines.append(
-            f"   {name}: {post.post_url}"
-            if post.post_url
-            else f"   {name}: copy it from {COPY_LINK_FROM[post.platform]}"
-        )
-    lines.append("4. Tap Done.")
+    for i, post in enumerate(posts[1:]):
+        lines += ["", "Now do steps 2-6 again with this link:" if i == 0 else "And once more with this link:"]
+        lines += _link_lines(post)
+    lines += ["", "When it's done, tap Done below. If it didn't work, tap Couldn't."]
     return "\n".join(lines)
 
 
@@ -267,7 +277,8 @@ async def send_reminders(session: Session, settings: Settings, notifier: Notifie
     for clip_id, rows in groups.items():
         left = max(0, int((min(s.deadline_at for s, _p, _c in rows) - now).total_seconds() // 60))
         await notifier.send_text(
-            f"Reminder: the {rows[0][2].name} clip is not submitted yet. {left} min left.",
+            f"{left} minutes left to submit the {rows[0][2].name} clip. Follow the steps in the message above, "
+            "then tap Done.",
             keyboards.hand_keyboard(clip_id),
         )
         for sub, _p, _c in rows:
@@ -323,7 +334,7 @@ def evening_result_text(session: Session, settings: Settings, row: EveningRow) -
         return None
     posts = session.scalars(select(PostRow).where(PostRow.slot_at.in_(times))).all()
     if not posts:
-        return "Tonight: nothing posted (no approved clips)."
+        return None  # nothing was scheduled: no message
     live = [p for p in posts if p.state is PostState.LIVE or p.published_at is not None]
     failed = [p for p in posts if p.state is PostState.FAILED]
     clips = len({p.clip_id for p in live})
@@ -335,7 +346,11 @@ def evening_result_text(session: Session, settings: Settings, row: EveningRow) -
     real = [s for s in subs if (session.get(PostRow, s.post_id) or PostRow()).publish_mode == PublishMode.LIVE.value]
     if real:
         done = sum(1 for s in real if s.state is SubmissionState.SUBMITTED)
-        lines.append(f"Submitted to Content Rewards: {done} of {len(real)}.")
+        if done == len(real):
+            done_text = "Submitted" if done == 1 else f"All {done} submitted"
+            lines.append(f"{done_text} to Content Rewards. Nothing for you to do.")
+        else:
+            lines.append(f"Submitted to Content Rewards: {done} of {len(real)}.")
     return "\n".join(lines)
 
 

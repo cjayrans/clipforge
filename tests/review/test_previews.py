@@ -57,7 +57,7 @@ async def test_preview_sent_once_with_review_buttons(
     (sent,) = notifier.sent
     assert sent.kind == "video"
     assert sent.path == video
-    assert sent.text.splitlines()[0].endswith(" s")  # "<campaign> · 35 s"
+    assert sent.text.splitlines()[0].endswith(" sec")  # "<campaign> · 35 sec"
     assert "Score" not in sent.text
     assert "Layout" not in sent.text
     assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["ap", "rj", "nh", "sh"]

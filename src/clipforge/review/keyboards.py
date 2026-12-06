@@ -101,7 +101,7 @@ def review_keyboard(clip_id: int, stamp: int) -> InlineKeyboardMarkup:
 
 def vod_keyboard(proposal_id: int) -> InlineKeyboardMarkup:
     """Add registers the VOD as a source (the only way a proposed VOD is ever downloaded); Dismiss forgets it."""
-    return InlineKeyboardMarkup([[_btn("Add", VOD_ADD, proposal_id), _btn("Dismiss", VOD_DISMISS, proposal_id)]])
+    return InlineKeyboardMarkup([[_btn("Yes, clip it", VOD_ADD, proposal_id), _btn("No", VOD_DISMISS, proposal_id)]])
 
 
 def rules_confirm_keyboard(campaign_id: int, group_id: str, url: str) -> InlineKeyboardMarkup:
