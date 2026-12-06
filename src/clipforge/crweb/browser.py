@@ -41,11 +41,36 @@ class StopAutomation(RuntimeError):
         super().__init__(f"{kind}: {detail}")
 
 
+class SubmitBlocked(RuntimeError):
+    """The campaign page is the expected one, but its Submit button is disabled (e.g. out of budget, paused by the
+    brand). A campaign-level stop, not a halt: that campaign gets no more posts, automation goes on for the rest."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+# Words of the notice Content Rewards shows next to a disabled Submit button (seen 2026-12-06: "This campaign is out
+# of budget. Scheduled payouts still go out..."). Generic: no campaign data.
+BLOCK_WORDS = ("budget", "paused", "ended", "closed", "no longer", "not accepting", "full", "limit")
+
+
+def block_reason(main_text: str) -> str:
+    """The first line of the page that explains why submitting is off, else a plain fallback."""
+    lines = [x.strip() for x in main_text.splitlines() if len(x.strip()) > 20]  # sentences, not status chips
+    for word in BLOCK_WORDS:  # most telling first: "budget" before "paused"
+        for line in lines:
+            if word in line.lower():
+                return line.split(". ")[0].rstrip(".")[:160]
+    return "the Submit clip button is greyed out"
+
+
 class Locator(Protocol):
     def count(self) -> int: ...
     def click(self, *, timeout: float | None = None) -> None: ...
     def fill(self, value: str, *, timeout: float | None = None) -> None: ...
     def inner_text(self, *, timeout: float | None = None) -> str: ...
+    def is_enabled(self, *, timeout: float | None = None) -> bool: ...
     @property
     def first(self) -> Locator: ...
 
@@ -228,6 +253,22 @@ class CRSession:
         self.log.append(f"fill {what}")
         check_page(self.page, self.sel)
 
+    def enabled(self, selector: str, what: str) -> bool:
+        """Read only: the element is there and not disabled."""
+        return bool(self.require(selector, what).is_enabled(timeout=self.timeout_ms))
+
+    def submit_blocked(self) -> str | None:
+        """On a campaign page: why Submit is off (the page's own notice), or None when it is on."""
+        if not self.present(self.sel.submit_open) and self.present(self.sel.join_button):
+            return "not joined on Content Rewards"
+        if self.enabled(self.sel.submit_open, "the Submit button"):
+            return None
+        try:
+            text = self.text(self.sel.brief_container, "the campaign page")
+        except StopAutomation:
+            text = ""
+        return block_reason(text)
+
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
 
@@ -325,6 +366,8 @@ class Browser:
                 cr = CRSession(page, self.sel, self.cfg.delay_s, self.cfg.nav_timeout_s * 1000, sleep=self.sleep)
                 try:
                     yield cr
+                except SubmitBlocked:
+                    raise  # a campaign-level stop: no halt, no incident
                 except StopAutomation as exc:
                     self._incident(page, exc)
                     raise

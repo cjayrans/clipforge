@@ -27,10 +27,11 @@ WATCH_START = time(19, 30)
 WATCH_END = time(21, 0)
 
 
-def alert_text(event: EventRow) -> str:
+def alert_text(event: EventRow) -> str | None:
+    """What Telegram shows for this alert, or None (stored and logged only: alerts.TELEGRAM_KINDS)."""
     if event.entity == "pipeline":
-        return f"Pipeline paused: {event.detail}"
-    return f"Alert ({event.to_state}): {event.detail}"
+        return "Monthly AI spending limit reached: clip-making is paused. Ask Claude if you want to raise it."
+    return alerts.telegram_text(event.to_state or "", event.detail or "")
 
 
 async def deliver_pending_alerts(factory: sessionmaker[Session], notifier: Notifier, *, limit: int = 20) -> int:
@@ -51,6 +52,10 @@ async def deliver_pending_alerts(factory: sessionmaker[Session], notifier: Notif
         items = [(e.id, alert_text(e)) for e in pending]
     sent = 0
     for event_id, text in items:
+        if text is None:  # not for Telegram: just move the cursor past it
+            with session_scope(factory) as session:
+                set_flag(session, ALERT_CURSOR, str(event_id))
+            continue
         try:
             await notifier.send_text(text)
         except NotifyError as exc:
@@ -84,6 +89,38 @@ def check_worker_heartbeat(session: Session, settings: Settings, now: datetime) 
         session,
         alerts.WORKER_STALE,
         day,
-        "The worker heartbeat is older than 10 minutes. Tonight's slots may not publish.",
+        "The worker heartbeat is older than 10 minutes. Tonight's slots may not publish.",  # sent as WORKER_STALE text
     )
     return True
+
+
+def morning_summary_text(session: Session, since: datetime) -> str:
+    """One line after the nightly run (Carson, 2026-12-06): how many clips wait for review, why there are none, and
+    how many problems were only logged (alerts kept out of Telegram)."""
+    from sqlalchemy import func
+
+    from clipforge.db import CampaignRow, ClipRow
+    from clipforge.schemas import CampaignStatus, ClipState
+
+    new = (
+        session.scalar(select(func.count()).select_from(ClipRow).where(ClipRow.state == ClipState.PENDING_REVIEW)) or 0
+    )
+    active = (
+        session.scalar(select(func.count()).select_from(CampaignRow).where(CampaignRow.status == CampaignStatus.ACTIVE))
+        or 0
+    )
+    logged = [
+        e.to_state
+        for e in session.scalars(select(EventRow).where(EventRow.entity == alerts.ALERT_ENTITY, EventRow.at >= since))
+    ]
+    problems = sum(1 for k in logged if k in alerts.PROBLEM_KINDS)
+    if new:
+        line = f"Good morning: {new} clip{'s' if new != 1 else ''} to review (approve the ones you like)."
+    elif not active:
+        line = "No clips today: no active campaign. Discovery looks for new ones every night."
+    else:
+        line = "No new clips today (no new streams, or nothing strong enough)."
+    if problems:
+        plural = "s" if problems != 1 else ""
+        line += f"\n{problems} problem{plural} logged overnight. If this keeps happening, ask Claude to check."
+    return line

@@ -39,7 +39,14 @@ from clipforge.publish.manual_url import PostUrlError, attach_post_url, submissi
 from clipforge.review import keyboards
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
 from clipforge.review.discovery import send_pending_confirmations, send_pending_join_buttons
-from clipforge.review.evening import arm_evening, mark_missed, mark_submitted, skip_from_button
+from clipforge.review.evening import (
+    arm_evening,
+    hand_done,
+    hand_missed,
+    mark_missed,
+    mark_submitted,
+    skip_from_button,
+)
 from clipforge.review.notify import Notifier, notifier_from_settings
 from clipforge.review.previews import send_pending_previews, send_pending_vod_proposals
 from clipforge.review.service import (
@@ -232,7 +239,7 @@ async def _approve(deps: BotDeps, parts: list[str], message_id: int | None) -> O
     stamp = keyboards.int_part(parts, 1)
     with session_scope(deps.factory) as session:
         approve_clip(session, clip_id, stamp=stamp, now=deps.clock(), message_id=message_id)
-    return Outcome("Approved", reply=f"Clip {clip_id}: approved. It joins tonight's queue once you arm the evening.")
+    return Outcome("Approved", reply="Approved. It posts at the next free evening slot.")
 
 
 async def _reject_menu(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
@@ -267,8 +274,7 @@ async def _arm(deps: BotDeps, parts: list[str], message_id: int | None) -> Outco
     day = date.fromisoformat(parts[0])  # ValueError -> "Unknown button"
     with session_scope(deps.factory) as session:
         arm_evening(session, deps.settings, deps.clock(), day=day)
-        queue = queue_text(session, deps.settings, deps.clock())
-    return Outcome("Armed", reply=f"Armed for tonight. Slots publish on time.\n{queue}")
+    return Outcome("Posting tonight", reply="OK, tonight's clips will post. You'll get one message with the result.")
 
 
 async def _skip(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
@@ -283,6 +289,18 @@ async def _submitted(deps: BotDeps, parts: list[str], message_id: int | None) ->
         sub = mark_submitted(session, keyboards.int_part(parts), deps.clock())
         late = " (after the deadline)" if "after the deadline" in sub.note else ""
     return Outcome("Marked submitted", reply=f"Submission {sub.id}: submitted{late}.")
+
+
+async def _hand_done(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    with session_scope(deps.factory) as session:
+        hand_done(session, keyboards.int_part(parts), deps.clock())
+    return Outcome("Thanks", reply="Got it: marked submitted.")
+
+
+async def _hand_missed(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    with session_scope(deps.factory) as session:
+        hand_missed(session, keyboards.int_part(parts), deps.clock())
+    return Outcome("OK", reply="OK, marked as not submitted.")
 
 
 async def _missed(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
@@ -329,6 +347,8 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.SKIP: _skip,
     keyboards.SUBMITTED: _submitted,
     keyboards.MISSED: _missed,
+    keyboards.HAND_DONE: _hand_done,
+    keyboards.HAND_MISSED: _hand_missed,
     keyboards.VOD_ADD: _vod_add,
     keyboards.VOD_DISMISS: _vod_dismiss,
     keyboards.RULES_CONFIRM: _rules_confirm,

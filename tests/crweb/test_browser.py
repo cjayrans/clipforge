@@ -223,10 +223,35 @@ def test_a_failed_submit_alerts_to_submit_by_hand_and_is_not_retried(on: Setting
     with session_scope(db) as s:
         sub = s.get(SubmissionRow, sub_id)
         assert sub is not None
-        assert sub.state is SubmissionState.AWAITING  # the manual Submit-now buttons still work
-        detail = s.scalars(select(EventRow).where(EventRow.to_state == "cr_submit_failed")).one().detail
-    assert detail.startswith("SUBMIT BY HAND")
+        assert sub.state is SubmissionState.AWAITING  # left to the one Submit-by-hand message (review/evening.py)
+        assert s.scalars(select(CRActionRow)).one().outcome == "halted"
+        assert not s.scalars(select(EventRow).where(EventRow.to_state == "cr_submit_failed")).all()  # no raw alert
     assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=10)) == 0  # no retry
+
+
+def test_a_greyed_out_submit_button_closes_only_that_campaign(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-05: the campaign ran out of budget; Submit clip was disabled. No halt, no click: the campaign is
+    drained, its open submissions are missed, one plain alert."""
+    from clipforge.crweb.browser import halted
+    from clipforge.db import CampaignRow
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(db) as s:
+        sub_id = _live_post(Factory(s)).id
+    notice = "This campaign is out of budget. Scheduled payouts still go out."
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "main": f"Joined\nSubmit clip\n{notice}"},
+                                  disabled={"text=Submit"})})  # fmt: skip
+    assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
+    assert all(kind != "click" for kind, _ in page.actions)
+    with session_scope(db) as s:
+        assert halted(s) is None
+        sub = s.get(SubmissionRow, sub_id)
+        assert sub is not None
+        assert sub.state is SubmissionState.MISSED
+        assert s.get(CampaignRow, sub.campaign_id).status is CampaignStatus.DRAINED  # type: ignore[union-attr]
+        (alert,) = s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()
+        assert "This campaign is out of budget" in alert.detail
+        assert "Nothing for you to do" in alert.detail
 
 
 def test_whop_campaigns_never_touch_the_browser(on: Settings, db: sessionmaker[Session]) -> None:

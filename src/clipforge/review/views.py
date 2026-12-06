@@ -9,10 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from clipforge import costs, heartbeat
-from clipforge.compliance import allowed_platforms
 from clipforge.config import Settings
 from clipforge.db import CandidateRow, ClipRow, CostRow, EveningRow, PostRow
-from clipforge.publish.queries import campaign_model, lineage
+from clipforge.publish.queries import lineage
 from clipforge.publish.slots import plan_slots
 from clipforge.schemas import ClipState, RenderManifest, Slot
 
@@ -75,36 +74,15 @@ def vision_line(vision: object) -> str:
 
 
 def preview_caption(session: Session, settings: Settings, clip: ClipRow) -> str:
-    """Caption under a review video: campaign, score, hook, platforms, duration, layout (and render time); for
-    moment-ranked clips also the archetype, which finder proposed it, the rubric scores, the keyframe check's verdict,
-    and a manual-check line when the ranker flagged the content (never auto-rejected).
-    """
+    """Caption under a review video, kept short (Carson, 2026-12-06): campaign, length, the hook, and a warning line
+    only when the ranker flagged something to check (never auto-rejected). The scoring details stay in the database
+    (`moment_line`, `vision_line`, `layout_line` for /status and reports)."""
     lin = lineage(session, clip)
-    campaign = campaign_model(lin.campaign)
-    account = settings.app.account_sets.get(clip.account_set)
-    platforms = allowed_platforms(campaign, account.platforms if account else None)
-    names = ", ".join(p.value for p in platforms) or "no platform"
     cand = lin.candidate
-    lines = [
-        f"Clip {clip.id} - {campaign.name}",
-        f"Score {cand.score} | {clip.duration_s:.0f}s | {names}",
-        f"Hook: {cand.hook or '(none)'}",
-        layout_line(clip),
-    ]
-    skipped = _skipped_layouts(clip.path) if clip.layout else ""
-    if skipped:
-        lines.append(f"Not used: {skipped}")
-    if cand.archetype:
-        lines.append(moment_line(cand))
-        vision = vision_line(cand.vision_json)
-        if vision:
-            lines.append(vision)
-    skips = [str(f) for f in cand.skip_flags or []]
-    if skips:  # only penalising skip rules reach review; rejecting ones drop the candidate
-        lines.append(f"Skip rules (score lowered): {', '.join(skips)}")
+    lines = [f"{lin.campaign.name} · {clip.duration_s:.0f} s", f'"{cand.hook}"' if cand.hook else "(no hook)"]
     flags = [str(f) for f in cand.review_flags or []]
     if flags:
-        lines.append(f"CHECK BEFORE APPROVING: flagged {'; '.join(flags)}")
+        lines.append(f"Check first: {'; '.join(flags)}")
     return "\n".join(lines)
 
 

@@ -27,8 +27,9 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import select
@@ -360,7 +361,14 @@ def decide(session: Session, settings: Settings, proposal_id: int, *, add: bool,
     return f"Registered {row.url} as source {sources[0].id}; tonight's run picks it up."
 
 
-def proposal_text(row: VodProposalRow) -> str:
+DISPLAY_TZ = ZoneInfo("America/New_York")  # default; callers pass settings.app.tz
+
+
+def proposal_text(row: VodProposalRow, tz: tzinfo = DISPLAY_TZ) -> str:
+    """Times in the operator's timezone (never UTC in Telegram)."""
     hours = f"{row.duration_s / 3600:.1f} h" if row.duration_s else "length unknown"
-    when = f"{row.vod_created_at:%d %b %H:%M} UTC" if row.vod_created_at else "date unknown"
-    return f"New VOD from {row.channel} ({when}, {hours}):\n{row.title or '(no title)'}\n{row.url}\nAdd it as a source?"
+    when = "date unknown"
+    if row.vod_created_at:
+        at = row.vod_created_at if row.vod_created_at.tzinfo else row.vod_created_at.replace(tzinfo=UTC)
+        when = f"{at.astimezone(tz):%a %b %d %H:%M}"
+    return f"New stream from {row.channel} ({when}, {hours}). Clip it?\n{row.url}"

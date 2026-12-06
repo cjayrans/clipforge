@@ -26,6 +26,8 @@ MISSED = "mis"
 RECONCILE = "rc"
 VOD_ADD = "va"  # moments-v2: register a proposed VOD as a source
 VOD_DISMISS = "vd"
+HAND_DONE = "hd"  # Submit-by-hand message: every open submission of the clip was submitted
+HAND_MISSED = "hm"
 RULES_CONFIRM = "rok"  # the operator did the one-time rule actions of a joined campaign (discover/confirm.py)
 
 ACTIONS = frozenset(
@@ -43,6 +45,8 @@ ACTIONS = frozenset(
         VOD_ADD,
         VOD_DISMISS,
         RULES_CONFIRM,
+        HAND_DONE,
+        HAND_MISSED,
     }  # fmt: skip
 )
 
@@ -119,12 +123,16 @@ def reject_reason_keyboard(clip_id: int, stamp: int) -> InlineKeyboardMarkup:
 
 def arm_keyboard(day: date) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[_btn("Arm tonight", ARM, day.isoformat()), _btn("Skip tonight", SKIP, day.isoformat())]]
+        [[_btn("Post tonight", ARM, day.isoformat()), _btn("Skip tonight", SKIP, day.isoformat())]]
     )
 
 
 def submit_keyboard(submission_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[_btn("Submitted", SUBMITTED, submission_id), _btn("Missed", MISSED, submission_id)]])
+
+
+def hand_keyboard(clip_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[_btn("Done", HAND_DONE, clip_id), _btn("Couldn't", HAND_MISSED, clip_id)]])
 
 
 def reconcile_keyboard(submission_id: int) -> InlineKeyboardMarkup:

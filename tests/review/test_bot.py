@@ -237,7 +237,7 @@ async def test_background_tick_delivers_alerts_even_if_previews_fail(
     from clipforge.review import alerts
 
     with session_scope(deps.factory) as s:
-        alerts.raise_alert(s, alerts.JOB_FAILED, "x", "something broke")
+        alerts.raise_alert(s, alerts.CAMPAIGN_CLOSED, "x", "something broke")
 
     async def boom(*_a: Any, **_k: Any) -> int:
         raise RuntimeError("nope")

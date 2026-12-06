@@ -15,11 +15,11 @@ from sqlalchemy.orm import Session
 from clipforge.config import Settings, load_settings
 from clipforge.db import EventRow, PostRow, SubmissionRow, make_session_factory, transition
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, validate_post_url
-from clipforge.review import bot, keyboards
+from clipforge.review import bot
 from clipforge.review.bot import BotDeps
-from clipforge.review.evening import PRIVATE_WARNING, send_reminders, send_submission_notices
+from clipforge.review.evening import send_reminders, send_submission_notices
 from clipforge.schemas import Platform, PostState, SubmissionState
-from tests.review.fakes import FakeNotifier, callback_data, make_context, make_update
+from tests.review.fakes import FakeNotifier, make_context, make_update
 from tests.support.factories import Factory
 
 OWNER = 111
@@ -54,71 +54,27 @@ def published_without_link(factory: Factory, session: Session, *, published: dat
     return post
 
 
-async def test_notice_without_a_url_says_how_to_get_and_send_the_link(
-    factory: Factory, session: Session, private_settings: Settings, notifier: FakeNotifier
-) -> None:
-    post = published_without_link(factory, session)
-    assert await send_submission_notices(session, private_settings, notifier, PUBLISHED + timedelta(seconds=40)) == 1
-    assert await send_submission_notices(session, private_settings, notifier, PUBLISHED + timedelta(minutes=1)) == 0
-    (sent,) = notifier.sent
-    text = sent.text
-    assert text.startswith("SUBMIT NOW: LINK NOT AVAILABLE YET")
-    assert "has not released its link yet" in text
-    assert "Copy link" in text  # tells the operator to copy it from the TikTok app
-    assert f"/posturl {post.id} <the link you copied>" in text  # and exactly how to hand it over
-    assert 'caption starts "#ad Terra: a question for the scientist"' in text
-    assert "Submit here: https://contentrewards.com/c/test-" in text
-    # The deadline is 30 minutes after the PUBLISH time (13:12 ET), not after the notice or the link.
-    assert "Deadline: 13:42, which is 30 min after it was published at 13:12." in text
-    assert "count from the publish time, not from when you get the link" in text
-    assert PRIVATE_WARNING in text  # private mode: a SELF_ONLY post must not be submitted
-    assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["sub", "mis"]
-
-
-async def test_non_private_notice_has_no_private_warning(
+async def test_hand_message_without_a_url_says_where_to_copy_the_link(
     factory: Factory, session: Session, settings: Settings, notifier: FakeNotifier
 ) -> None:
-    assert settings.publish_mode.value == "dry_run"  # the default; no test ever sets live
-    published_without_link(factory, session)
-    await send_submission_notices(session, settings, notifier, PUBLISHED)
-    assert PRIVATE_WARNING not in notifier.texts[0]
-    assert "/posturl" in notifier.texts[0]
+    live = settings  # crweb off in tests: no auto-submit, so the hand message goes out once the clip settles
+    post = published_without_link(factory, session)
+    post.publish_mode = "live"
+    assert await send_submission_notices(session, live, notifier, PUBLISHED + timedelta(minutes=1)) == 0  # settling
+    assert await send_submission_notices(session, live, notifier, PUBLISHED + timedelta(minutes=3)) == 1
+    (msg,) = notifier.sent
+    assert "TikTok: copy it from TikTok app > your profile > newest video > Share > Copy link" in msg.text
+    assert "do it by 13:42" in msg.text
 
 
-async def test_a_post_not_known_to_be_published_gets_no_notice(
+async def test_private_and_unpublished_posts_get_no_message(
     factory: Factory, session: Session, private_settings: Settings, notifier: FakeNotifier
 ) -> None:
-    published_without_link(factory, session, published=None)  # still processing at Upload-Post: no submission yet
-    assert await send_submission_notices(session, private_settings, notifier, PUBLISHED) == 0
+    post = published_without_link(factory, session)
+    post.publish_mode = "private"  # a private test post is never submitted
+    assert await send_submission_notices(session, private_settings, notifier, PUBLISHED + timedelta(minutes=5)) == 0
+    assert await send_reminders(session, private_settings, notifier, PUBLISHED + timedelta(minutes=25)) == 0
     assert notifier.sent == []
-
-
-async def test_reminder_repeats_the_missing_link_and_the_command(
-    factory: Factory, session: Session, private_settings: Settings, notifier: FakeNotifier
-) -> None:
-    post = published_without_link(factory, session)
-    await send_submission_notices(session, private_settings, notifier, PUBLISHED)
-    assert await send_reminders(session, private_settings, notifier, PUBLISHED + timedelta(minutes=19)) == 0
-    assert await send_reminders(session, private_settings, notifier, PUBLISHED + timedelta(minutes=20)) == 1
-    assert await send_reminders(session, private_settings, notifier, PUBLISHED + timedelta(minutes=21)) == 0
-    reminder = notifier.sent[-1].text
-    assert reminder.startswith("Reminder:")
-    assert "10 min left, and the link is still missing" in reminder
-    assert f"/posturl {post.id}" in reminder
-
-
-async def test_notice_with_a_url_in_private_mode_warns_not_to_submit(
-    factory: Factory, session: Session, private_settings: Settings, notifier: FakeNotifier
-) -> None:
-    post = published_without_link(factory, session)
-    attach_post_url(session, private_settings, post.id, LINK, PUBLISHED + timedelta(minutes=5))
-    session.commit()
-    await send_submission_notices(session, private_settings, notifier, PUBLISHED + timedelta(minutes=5))
-    assert notifier.texts[0].startswith("SUBMIT NOW\n" + PRIVATE_WARNING)
-    assert f"Post: {LINK}" in notifier.texts[0]
-
-
-# --- /posturl ----------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

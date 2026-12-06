@@ -193,7 +193,9 @@ async def test_bot_sends_proposals_once_and_the_add_button_registers(
     db = make_session_factory(engine)
     assert await send_pending_vod_proposals(db, notifier) == 2
     assert await send_pending_vod_proposals(db, notifier) == 0  # once only
-    assert "Add it as a source?" in notifier.texts[0]
+    assert notifier.texts[0].startswith("New stream from")
+    assert "Clip it?" in notifier.texts[0]
+    assert "UTC" not in notifier.texts[0]
     markup = notifier.sent[0].keyboard
     data = markup.inline_keyboard[0][0].callback_data
     assert data.startswith(keyboards.VOD_ADD + ":")

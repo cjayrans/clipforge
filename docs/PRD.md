@@ -43,17 +43,21 @@ minimum wage, so production must be automated while judgement (approval) and sub
 For each active, non-drained campaign with unprocessed sources: download → transcribe → rank → render the top
 candidates → QA → send previews to Telegram. Stop early once `nightly_candidate_target` clips are ready.
 
-### 4.3 Evening (operator, 8:00–9:00pm ET)
-1. 8:00 — bot posts the **Arm** message: tonight's slots and the clips queued for them, with buttons
-   **Arm tonight** / **Skip tonight**. Nothing publishes until armed. If not armed by the first slot, tonight's slots
-   are skipped and the clips roll to the next evening.
-2. 8:00–8:10 — Carson approves/rejects tomorrow's candidates (buttons: Approve, Reject + reason, New hook, Shorter).
-3. Each slot (default 20:10, 20:25, 20:40) publishes one clip to every enabled platform for that campaign.
-4. As each URL becomes available the bot sends **Submit now**: campaign name, the campaign's submission link, the post
-   URL, the deadline (published_at + 30 min) and buttons **Submitted** / **Missed**. A reminder fires at +20 min if
-   unmarked. If the platform has published the post but not released its link (TikTok can take hours), the same
-   message goes out without the link, says so, and tells Carson to copy the link from the app and send
-   `/posturl <post id> <link>`; the deadline still counts from the publish time.
+### 4.3 Evening (2026-12-06: Carson only taps; Telegram carries only what he must see)
+1. Overnight the clips are made; one morning line says how many wait for review (or why none, and how many problems
+   were only logged). Carson approves/rejects each preview (Approve / Reject; New hook / Shorter optional).
+2. Around noon (`arm_message_at`) the bot checks each campaign with clips waiting still takes submissions on Content
+   Rewards (`cr_preflight`, read only); a closed one (out of budget, paused, not joined) is closed here and its clips
+   never post. Then the **Arm** message: "Tonight: N clips ready. Post them?" with **Post tonight** / **Skip tonight**.
+   Nothing publishes until armed (invariant 6); clips approved later still get slots. The same check runs again in the
+   20 minutes before the first slot.
+3. Each slot (weekdays 20:10, 20:25, 20:40; weekends 20:30, 20:45) publishes one clip to every enabled platform.
+4. Auto-submit (`cr_submit`) submits each live post on Content Rewards within the 30-minute window. Only when it cannot
+   (failed, halted, not a contentrewards.com campaign, or no link 12 minutes after posting) Carson gets **one
+   Submit-by-hand message per clip**: the campaign link, every post link (or where to copy it from), the deadline in
+   Eastern time, and **Done** / **Couldn't**. One reminder 8 minutes before the deadline. Test posts (dry run,
+   private) get no message.
+5. 35 minutes after the last slot: one result line ("Tonight: 2 clips posted. Submitted to Content Rewards: 6 of 6.").
 
 ### 4.4 Saturday: reconcile (operator, ~30 min)
 `/reconcile` in the bot walks through open submissions: status buttons (Approved / Rejected / Pending / Paid) and an
