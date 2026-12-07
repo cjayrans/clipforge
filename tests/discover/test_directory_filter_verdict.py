@@ -13,7 +13,7 @@ from clipforge.schemas import Platform, RuleVerdict
 from tests.discover.pages import card, detail_page, directory, url
 
 OURS = [Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE]
-CFG = DiscoveryConfig(enabled=True, niche_keywords=["gta 6", "gta vi"], min_rate_per_1k=0.75, min_budget_left_pct=40)
+CFG = DiscoveryConfig(enabled=True, niche_keywords=["gta 6", "gta vi"], min_rate_per_1k=0.75, min_budget_left_usd=500)
 PAGE = (
     "Clip Streamer A's GTA 6 streams from twitch.tv/streamer_a. Only clips from the last 7 days. "
     "Every caption must include #StreamerA. Clips 15-60 seconds. No spoilers. Accounts need 40% US audience. "
@@ -48,7 +48,7 @@ def test_detail_page_merges_both_campaign_objects() -> None:
     [
         ({"title": "Cooking show clips", "description": "food", "category": "Food"}, "not the niche"),
         ({"payoutSortRaw": 0.5}, "rate"),
-        ({"budgetSpentRaw": 4000.0}, "budget left 20%"),
+        ({"budgetSpentRaw": 4600.0}, "budget left $400 < $500"),
         ({"platforms": ["facebook"]}, "none of our platforms"),
         ({"requiresApplication": True}, "application"),
         ({"type": "bounty"}, "per-view"),

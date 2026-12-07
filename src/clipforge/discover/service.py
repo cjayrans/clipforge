@@ -2,7 +2,8 @@
 
 1. Read the public directory pages (`discovery.directory_urls`) and screen each card: niche, per-view campaign, no
    application, a platform we post to, rate and budget-left thresholds (`discover/filter.py`).
-2. For at most `discovery.max_campaigns_checked` new or changed campaigns: read the campaign page, extract every
+2. For every new or changed campaign (no count limit; Sonnet spend capped at `discovery.rules_cap_usd_per_day`,
+   Carson 2026-12-06): read the campaign page, extract every
    visible rule (Sonnet, `discover/rules.py`), decide each verdict in code (`discover/verdict.py`), and check that it
    is stream clipping, accepting clips and well paid on our platforms.
 3. A campaign with any unsupported or unclear rule is skipped and its rules go to the rule-gap log (stage pre_join).
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -25,7 +27,9 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from clipforge import costs
 from clipforge.config import Settings
+from clipforge.crweb import pace
 from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
 from clipforge.discover import gaps, recheck
 from clipforge.discover.directory import Detail, DirectoryClient, DirectoryError, Listing, parse_detail, parse_directory
@@ -42,6 +46,7 @@ from clipforge.schemas import CampaignRule, Platform
 log = logging.getLogger(__name__)
 
 RECHECK_DAYS = 7
+RULES_STAGE = "discovery_rules"  # cost-ledger stage of rule checks (daily cap)
 # Never checked or joined again by discovery (the operator decides what happens next).
 DONE_DECISIONS = frozenset({"joined", "paused", "registered", "join_failed", "halted"})
 
@@ -206,6 +211,7 @@ def run_discovery(
     now: datetime | None = None,
     doc_render: Renderer | None = headless_text,
     rechecker: Rechecker | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DiscoveryReport:
     app = settings.app
     cfg = app.discovery
@@ -227,7 +233,7 @@ def run_discovery(
         except (DirectoryError, Exception) as exc:  # noqa: BLE001 - one bad page never stops the others
             report.errors.append(f"{url}: {type(exc).__name__}: {exc}"[:300])
     report.listings = len(listings)
-    checks = 0
+    joins_tried = 0
     excluded = [k.lower() for k in cfg.exclude_title_keywords]
     ordered = sorted(listings.values(), key=lambda x: (-(x.rate_per_1k or 0.0), -(x.budget_left_usd or 0.0)))
     for lst in ordered:
@@ -248,8 +254,12 @@ def run_discovery(
             if not dry_run:
                 _store(factory, lst, "filtered", "; ".join(screen.reasons), now=now)
             continue
-        if checks >= cfg.max_campaigns_checked:
-            report.items.append(Checked(lst, "filtered", ["over tonight's rule-check limit"], rate=lst.rate_per_1k))
+        with session_scope(factory) as s:
+            spent = costs.stage_spend(s, RULES_STAGE, since=costs.day_start_utc(now, app.tz))
+        if spent >= cfg.rules_cap_usd_per_day:
+            report.items.append(
+                Checked(lst, "filtered", [f"today's rule-check spend cap (${cfg.rules_cap_usd_per_day:.2f})"])
+            )
             continue
         try:
             detail = parse_detail(directory.get(lst.url), lst)
@@ -266,12 +276,12 @@ def run_discovery(
         ):
             report.items.append(Checked(lst, "skipped", ["unchanged since the last check: " + prior.reason[:200]]))
             continue
-        checks += 1
         docs = read_docs(doc_links(detail.page_text + "\n" + " ".join(detail.links)), render=doc_render)
         page = append_docs(detail.page_text, docs)
         try:
             claude = claude or ClaudeClient.from_settings(settings, factory)
-            extraction = extract_rules(claude, page, model=cfg.rules_model)
+            with costs.labelled(RULES_STAGE):
+                extraction = extract_rules(claude, page, model=cfg.rules_model)
         except RulesError as exc:
             report.errors.append(f"{lst.url}: {exc}"[:300])
             report.items.append(Checked(lst, "error", [str(exc)[:200]]))
@@ -304,6 +314,9 @@ def run_discovery(
                 )  # fmt: skip
         if decision == "would_join":
             if lst.hosted_on == "contentrewards" and app.crweb.enabled and joiner is not None:
+                if joins_tried:  # invariant 15: a random few minutes between two joins (Carson 2026-12-06)
+                    sleep(pace.join_gap_s(settings))
+                joins_tried += 1
                 try:
                     item.decision = joiner(detail, rules, extraction)
                 except Exception as exc:  # noqa: BLE001 - recorded so the campaign is never joined again by itself
@@ -410,7 +423,8 @@ def check_and_join(
     page = append_docs(detail.page_text, docs)
     try:
         claude = claude or ClaudeClient.from_settings(settings, factory)
-        extraction = extract_rules(claude, page, model=settings.app.discovery.rules_model)
+        with costs.labelled(RULES_STAGE):
+            extraction = extract_rules(claude, page, model=settings.app.discovery.rules_model)
     except RulesError as exc:
         log.warning("check_and_join %s: %s", url, exc)
         return OneResult("error", "I couldn't read that campaign's rules right now. Try again later.")
@@ -441,7 +455,7 @@ def check_and_join(
         "joined": f"Joined {title}. Every rule fits, so its streams get clipped from tonight.",
         "paused": f"Joined {title} and read its full brief, but some rules don't fit, so it won't be clipped. "
         "Nothing for you to do.",
-        "deferred": "I've hit the join limit (3 a day, 10 a week). Ask again tomorrow.",
+        "deferred": "I joined another campaign a moment ago; joins wait a few minutes apart. Ask again in 10 minutes.",
         "halted": "Content Rewards showed something unexpected (sign-in or CAPTCHA), so I stopped. Ask Claude Code.",
         "join_button": "The browser isn't ready to join right now. Ask Claude Code at the laptop.",
         "join_failed": "Joining didn't work this time. Ask Claude Code at the laptop.",

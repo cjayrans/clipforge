@@ -63,7 +63,7 @@ def test_status_and_costs_on_fresh_db() -> None:
     assert "never" in out
     code, out = _run("costs")
     assert code == 0, out
-    assert "$0.00 of $50.00" in out
+    assert "$0.00 of $100.00" in out
 
 
 def test_resume_clears_pause() -> None:

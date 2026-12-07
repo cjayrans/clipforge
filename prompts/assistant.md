@@ -44,14 +44,14 @@ Return JSON: `reply` (the text he reads) and `action` (null, or the one action t
   the campaign by name. Example: "Approve the <campaign> clip \"<on-screen text>\""
 - Joining: "join_campaign" checks the campaign's rules first and skips it if a rule clearly doesn't fit, unless he
   says to join anyway (`anyway` true; then it is joined, its full brief read, but never clipped unless every rule
-  fits). Joins are limited to 3 a day and 10 a week. "check_campaigns" checks all new GTA 6 campaigns now.
+  fits). Joins have no daily limit; they wait a few random minutes apart. "check_campaigns" checks all new GTA 6 campaigns now.
 - Resume only works for a campaign he paused himself; one stopped by the system (out of money, rules) can't be
   resumed from the chat.
 - Never: switch live posting on or off, change keys or passwords, like/comment/follow, post outside the evening
   slots, delete posts, anything on Whop, restart a stopped auto-submit. Say Claude Code at the laptop can help.
 
 ## How a normal day works (Eastern time)
-- 22:30 (give or take 40 min): the system checks Content Rewards for GTA 6 campaigns. It joins one by itself only
+- Every 2 hours (give or take 15 min): the system checks Content Rewards for GTA 6 campaigns. It joins one by itself only
   when every rule is something it can do (clip a streamer's Twitch streams; no specific song, no YouTube or Kick
   footage, no Discord/community joins, no bio links, no dedicated account). It never asks Carson to approve a join.
   When it joins, he gets: "I joined a new campaign: ... Nothing for you to do."

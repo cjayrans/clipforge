@@ -308,11 +308,9 @@ def build_jobs(settings: Settings) -> list[JobSpec]:
     def every(seconds: int) -> IntervalTrigger:
         return IntervalTrigger(seconds=seconds, timezone=tz)
 
-    def discovery_trigger() -> CronTrigger:
-        d = settings.app.discovery
-        return CronTrigger(
-            timezone=tz, hour=d.run_at.hour, minute=d.run_at.minute, jitter=d.jitter_minutes * 60 or None
-        )
+    def discovery_trigger() -> IntervalTrigger:
+        d = settings.app.discovery  # every 2 hours (Carson 2026-12-06), new campaigns spend fast
+        return IntervalTrigger(minutes=d.every_minutes, timezone=tz, jitter=d.jitter_minutes * 60 or None)
 
     return [
         JobSpec("vod_discovery", cron(hour=0, minute=30), job_vod_discovery, daily),

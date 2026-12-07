@@ -123,6 +123,7 @@ def test_gemini_guard_night_cap_spans_sources_and_resets_next_day(session: Sessi
 
 def test_gemini_guard_still_enforces_the_month_cap(session: Session, app_config: AppConfig) -> None:
     now = datetime(2026, 11, 28, 7, 0, tzinfo=UTC)
-    costs.record(session, app_config, "anthropic", "claude-sonnet-5-5", 25_000_000, "input_tokens", at=now)  # $50
+    tokens = int(app_config.monthly_api_cap_usd * 500_000)  # $2 per 1M input tokens: the whole cap
+    costs.record(session, app_config, "anthropic", "claude-sonnet-5-5", tokens, "input_tokens", at=now)
     with pytest.raises(costs.SpendCapReached):
         costs.gemini_guard(session, app_config, estimate_usd=0.01, now=now)

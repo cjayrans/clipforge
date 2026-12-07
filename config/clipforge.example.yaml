@@ -69,7 +69,7 @@ prices:                      # USD; check current pricing pages monthly
   # Fallback judge when 3.8 Flash is overloaded (read 2026-11-30); same price, same 2027-01-01 doubling.
   gemini-3.6-flash:      { input_per_mtok: 0.75, output_per_mtok: 3.75 }
 
-monthly_api_cap_usd: 50       # finder-v3: Gemini watching adds about $1 per VOD (2026-11-27 decision)
+monthly_api_cap_usd: 100      # Carson 2026-12-06: raised from $50 (all-niche discovery, second niche)
 per_source_cap_usd: 3.00     # one VOD, every service (transcribe + Gemini + copy) stops at this; Gemini alone stops at gemini.per_vod_cap_usd
 min_free_gb: 15              # a download needs the VOD's estimated size plus this much free disk
 
@@ -101,17 +101,17 @@ retention:
 
 # --- finder-v3 -------------------------------------------------------------------------------------------------------
 
-discovery:                     # nightly read of the public Content Rewards discover directory (no login)
+discovery:                     # read of the public Content Rewards discover directory every 2 hours (no login)
   enabled: true
   directory_urls: [https://contentrewards.com/c/discover/gtavi]
   niche_keywords: [gta 6, gta vi, gtavi, gta6, grand theft auto]
   exclude_title_keywords: [sound campaign, audio campaign, music campaign, logo campaign, "[logo", edits |]
   min_rate_per_1k: 0.75
-  min_budget_left_pct: 40
-  max_campaigns_checked: 10    # rule extractions (Sonnet) per night
+  min_budget_left_usd: 500     # dollars left, not percent (Carson 2026-12-06)
+  rules_cap_usd_per_day: 2.0   # rule checks (Sonnet): no count limit, this spend cap per day (2026-12-06)
   page_delay_s: [3, 10]
-  run_at: "22:30"
-  jitter_minutes: 40
+  every_minutes: 120           # every 2 hours (Carson 2026-12-06); new campaigns spend their budget fast
+  jitter_minutes: 15
   account_set: gaming-1
   moment_profile: gta6-streamer
   rules_model: claude-sonnet-5-5
@@ -119,8 +119,7 @@ discovery:                     # nightly read of the public Content Rewards disc
 crweb:                         # browser automation, contentrewards.com only; off until `cf cr inspect` is checked
   enabled: false
   delay_s: [4, 15]
-  max_joins_per_night: 3       # per day (Carson 2026-12-06: 3 a day, 10 a week)
-  max_joins_per_week: 10
+  join_spacing_s: [180, 480]   # no join count limit; a random 3-8 minutes between joins (Carson 2026-12-06)
   min_submit_spacing_s: 90
   submit_margin_minutes: 4
 

@@ -109,7 +109,7 @@ GEMINI_FREE_TIER_FLAG = "gemini_free_tier"  # value: the operator-tz night (YYYY
 
 @dataclass(frozen=True)
 class Attribution:
-    source_id: int
+    source_id: int | None  # None: work not done for one source (e.g. discovery rule checks), tagged by stage only
     stage: str
 
 
@@ -138,6 +138,22 @@ def for_source(source_id: int, stage: str) -> Iterator[None]:
         _CURRENT.reset(token)
 
 
+@contextmanager
+def labelled(stage: str) -> Iterator[None]:
+    """Tag every cost row recorded inside with `stage` and no source (spend caps by stage, e.g. discovery rules)."""
+    token = _CURRENT.set(Attribution(None, stage))
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+
+
+def stage_spend(session: Session, stage: str, *, since: datetime) -> float:
+    """USD recorded under `stage` since a time."""
+    query = select(func.coalesce(func.sum(CostRow.usd), 0.0)).where(CostRow.stage == stage, CostRow.at >= since)
+    return float(session.scalar(query) or 0.0)
+
+
 def current_attribution() -> Attribution | None:
     return _CURRENT.get()
 
@@ -146,7 +162,7 @@ def current_attribution() -> Attribution | None:
 def stage(name: str) -> Iterator[None]:
     """Inside `for_source`, tag cost rows with a finer stage (e.g. content, score, vision); otherwise a no-op."""
     current = _CURRENT.get()
-    if current is None:
+    if current is None or current.source_id is None:
         yield
         return
     token = _CURRENT.set(Attribution(current.source_id, name))
@@ -242,7 +258,7 @@ def guard(session: Session, app: AppConfig, *, now: datetime | None = None) -> f
     if extra is not None:
         extra()
     attribution = _CURRENT.get()
-    if attribution is not None:
+    if attribution is not None and attribution.source_id is not None:
         spent = source_spend(session, attribution.source_id)
         if spent >= app.per_source_cap_usd:
             raise SourceSpendCapReached(attribution.source_id, spent, app.per_source_cap_usd)

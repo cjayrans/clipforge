@@ -180,6 +180,48 @@ def test_contentrewards_campaign_goes_to_the_joiner_when_automation_is_on(
     assert joined == [url("a")]
 
 
+def test_joins_in_one_run_wait_a_random_few_minutes_between_them(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    """Invariant 15 (2026-12-06): no join count limit; a random gap from crweb.join_spacing_s between two joins."""
+    app = settings.app.model_copy(update={"crweb": settings.app.crweb.model_copy(update={"enabled": True})})
+    on = Settings(app, settings.secrets, settings.env)
+    pages = dict(pages)
+    pages["https://contentrewards.com/c/discover/gtavi"] = directory(
+        card("a", title="Streamer A GTA 6 Clipping"), card("d", title="Streamer A GTA 6 Clipping, part 2")
+    )
+    pages[url("d")] = detail_page("d", description=GOOD)
+    joined: list[str] = []
+    slept: list[float] = []
+
+    def joiner(detail: Any, rules: Any, ext: Any) -> str:
+        joined.append(detail.listing.url)
+        return "joined"
+
+    fake = FakeAnthropic(default=answer_by_page)
+    run_discovery(
+        on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), joiner=joiner, now=NOW,  # type: ignore[arg-type]
+        sleep=slept.append,
+    )  # fmt: skip
+    assert sorted(joined) == sorted([url("a"), url("d")])
+    assert len(slept) == 1
+    low, high = on.app.crweb.join_spacing_s
+    assert low <= slept[0] <= high
+
+
+def test_rule_checks_have_no_count_limit_but_stop_at_the_daily_spend_cap(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    d = settings.app.discovery.model_copy(update={"rules_cap_usd_per_day": 0.000001})
+    on = Settings(settings.app.model_copy(update={"discovery": d}), settings.secrets, settings.env)
+    fake = FakeAnthropic(default=answer_by_page)
+    report = run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), now=NOW)  # type: ignore[arg-type]
+    capped = [c for c in report.items if any("rule-check spend cap" in r for r in c.reasons)]
+    assert len(capped) == 1  # the first check spent past the tiny cap; the second waits for tomorrow
+    with session_scope(db) as s:
+        assert s.scalar(select(func.count()).select_from(CostRow).where(CostRow.stage == "discovery_rules")) >= 1
+
+
 def test_an_unchanged_skipped_page_is_not_extracted_again(
     settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
 ) -> None:

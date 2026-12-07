@@ -35,9 +35,9 @@ def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platfo
         reasons.append("none of our platforms")
     if listing.rate_per_1k is not None and listing.rate_per_1k < cfg.min_rate_per_1k:
         reasons.append(f"rate ${listing.rate_per_1k:.2f}/1K < ${cfg.min_rate_per_1k:.2f}")
-    left = listing.budget_left_pct
-    if left is None or left < cfg.min_budget_left_pct:
-        reasons.append(f"budget left {left or 0:.0f}% < {cfg.min_budget_left_pct:.0f}%")
+    left = listing.budget_left_usd
+    if left is None or left < cfg.min_budget_left_usd:
+        reasons.append(f"budget left ${left or 0:,.0f} < ${cfg.min_budget_left_usd:,.0f}")
     return Screen(not reasons, reasons)
 
 

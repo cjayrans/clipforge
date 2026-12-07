@@ -149,14 +149,14 @@ def test_cap_stop_keeps_spend_and_blocks_next_run(client, fake: FakeAnthropic, l
         "labels": [],
         "client": client,
         "k": 3,
-        "repeat": 50,
+        "repeat": 200,
         "iou_threshold": 0.5,
     }
     # The caller's own transaction rolls back when the cap stops the run.
     with pytest.raises(costs.SpendCapReached), session_scope(ledger):
         ev.evaluate(**args)
     sent = len(fake.requests)
-    assert sent == int(app_config.monthly_api_cap_usd)  # $15 cap, $1 per call
+    assert sent == int(app_config.monthly_api_cap_usd)  # the cap in dollars, $1 per call
 
     with ledger() as fresh:
         assert len(fresh.scalars(select(CostRow)).all()) == 2 * sent

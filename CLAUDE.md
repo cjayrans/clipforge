@@ -14,7 +14,8 @@ note in your summary, because four parallel branches depend on it.
 - Every caption starts with `#ad`; every render has the "Ad" label for the first 3 seconds.
 - Only download sources whose URL is registered on the campaign. Read Content Rewards only through the public
   discover directory and campaign pages (`discover/`) and our own campaign and submission pages through the paced
-  browser (`crweb/`, contentrewards.com only, 1 join a night, 3 a week, stop on CAPTCHA/login/unexpected page).
+  browser (`crweb/`, contentrewards.com only, no join count limit but a random 3-8 minutes between joins, stop on
+  CAPTCHA/login/unexpected page; Carson 2026-12-06).
   Requirement documents a campaign links to (Google Docs, Notion, web pages) may be read, read-only and signed out
   (`discover/docs.py`; Carson's approval 2026-12-04). Never automate whop.com (its terms ban automated access), Vyro,
   or platforms.

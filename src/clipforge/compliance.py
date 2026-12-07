@@ -819,25 +819,22 @@ def assert_doc_url(url: str) -> None:
 
 
 class PaceCounts(NamedTuple):
-    joins_tonight: int
-    joins_this_week: int
+    seconds_since_last_join: float | None
     seconds_since_last_action: float | None
 
 
-# Invariant 15 caps (Carson, 2026-12-06: "3 a day, 10 a week"). Config can only be stricter.
-MAX_JOINS_PER_DAY = 3
-MAX_JOINS_PER_WEEK = 10
+# Invariant 15 (Carson, 2026-12-06: "I approve removing the rule check and campaign enrollment limits"; joins "spaced
+# a few minutes apart in random time intervals"): no count limit, but two joins are never closer than this floor,
+# whatever config says. Config draws each gap at random from `crweb.join_spacing_s` (low >= this floor).
+MIN_JOIN_GAP_S = 120.0
 
 
-def assert_pace(kind: str, counts: PaceCounts, *, max_per_night: int, max_per_week: int, min_spacing_s: float) -> None:
-    """Invariant 15: at most 3 joins a day and 10 a week (Carson, 2026-12-06; was 1 and 3), config may be stricter,
-    never looser; actions spaced out."""
-    nightly, weekly = min(max_per_night, MAX_JOINS_PER_DAY), min(max_per_week, MAX_JOINS_PER_WEEK)
-    if kind == "join":
-        if counts.joins_tonight >= nightly:
-            raise ComplianceError(15, f"already {counts.joins_tonight} join(s) tonight (max {nightly})")
-        if counts.joins_this_week >= weekly:
-            raise ComplianceError(15, f"already {counts.joins_this_week} join(s) this week (max {weekly})")
+def assert_pace(kind: str, counts: PaceCounts, *, join_gap_s: float, min_spacing_s: float) -> None:
+    """Invariant 15: joins one at a time, at least `join_gap_s` apart (never under MIN_JOIN_GAP_S); every Content
+    Rewards action at least `min_spacing_s` after the previous one."""
+    gap = max(join_gap_s, MIN_JOIN_GAP_S)
+    if kind == "join" and counts.seconds_since_last_join is not None and counts.seconds_since_last_join < gap:
+        raise ComplianceError(15, f"last join {counts.seconds_since_last_join:.0f}s ago (min {gap:.0f}s between joins)")
     if counts.seconds_since_last_action is not None and counts.seconds_since_last_action < min_spacing_s:
         raise ComplianceError(
             15, f"last Content Rewards action {counts.seconds_since_last_action:.0f}s ago (min {min_spacing_s:.0f}s)"

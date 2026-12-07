@@ -321,7 +321,7 @@ service functions as the buttons, actor operator. Joins from the chat use `disco
 | weekly_learning | Sat 08:15 |
 | monthly_report | first Sun 08:00 |
 | heartbeat | every 60 s |
-| campaign_discovery (finder-v3) | `discovery.run_at` (22:30) + up to `jitter_minutes`; off unless `discovery.enabled` |
+| campaign_discovery (finder-v3) | every `discovery.every_minutes` (120) + up to `jitter_minutes` (15); off unless `discovery.enabled` |
 | cr_submit | every 60 s; off unless `crweb.enabled` and selectors verified. A disabled Submit button closes only that campaign (`submit.block_campaign`: DRAINED when the page names the budget, else PAUSED; its open submissions MISSED; one `campaign_closed` alert), no halt |
 | cr_preflight | every 60 s, acts from 5 min before the Arm message and in the 20 min before the first slot: a paced read (kind `read`, no clicks) of each ACTIVE contentrewards.com campaign with approved/scheduled clips; Submit off -> `block_campaign` before anything posts (`crweb/preflight.py`) |
 | cr_rejections | Sat 07:30 |
