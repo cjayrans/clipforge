@@ -36,7 +36,9 @@ note in your summary, because four parallel branches depend on it.
   only for that campaign; never reuse it elsewhere.
 - Accounts: TikTok + Instagram + YouTube (`config/clipforge.yaml`, profile `gaming-1`; YouTube needs the channel in
   Upload-Post). X is a config switch.
-- finder-v3 loop: nightly discovery checks every visible rule of matching campaigns; a campaign is joined (or
+- finder-v3 loop: discovery reads every directory page and checks every visible rule of matching campaigns (a Twitch
+  streamer campaign matches when the streamer plays the niche game, `discovery.twitch_game`, and is clipped only where
+  that category was live; 2026-12-08); a campaign is joined (or
   gets a Telegram Join button) only when every rule is supported, decided in code. The chat recorder (`cf chat`)
   records streamers' chat read-only; an ended stream's VOD is registered by itself for campaigns with
   `auto_register_vods`. Moments come from viewer clips + chat spikes + a Gemini skim, judged by Gemini watching
