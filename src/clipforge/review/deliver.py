@@ -118,7 +118,7 @@ def morning_summary_text(session: Session, since: datetime) -> str:
         line = f"{new} new clip{'s' if new != 1 else ''} below. Tap Approve on the ones you want posted tonight."
     elif not active:
         line = (
-            "No clips today: no campaign is active. Every night at 22:30 I look for GTA 6 campaigns I can do and "
+            "No clips today: no campaign is active. Every 2 hours I look for GTA 6 campaigns I can do and "
             "join them myself. You'll get a message when I join one."
         )
     else:

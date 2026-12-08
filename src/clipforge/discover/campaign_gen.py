@@ -5,9 +5,12 @@ writable, for supplied overlay images) next to `<slug>.page.txt`, the text every
 operator confirmation re-checks the campaign from it). Registered ACTIVE only when every rule is supported
 (`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
 
-Rules that change the render: `show_streamer_face` sets `layout: stacked` (facecam on top; a clip without a facecam is
-never rendered another way), `overlay_image` sets `overlay` (found and placed by `discover/assets.py`),
-`creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the Gemini judge read them).
+Rules that change the render: `show_streamer_face` and `streamer_focus` set `layout: stacked` (facecam on top; a
+clip without a facecam is never rendered another way), `overlay_image` sets `overlay` (found and placed by
+`discover/assets.py`), `creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the
+Gemini judge read them).
+A Twitch streamer campaign gets `twitch_game` from `discovery.twitch_game`: only the parts of its streams where that
+category was live are clipped (the account posts one game).
 """
 
 from __future__ import annotations
@@ -82,6 +85,10 @@ def build_campaign(
     files = [u for r in _supported(rules, "supplied_files") for u in r.params.get("urls", [])]
     notes = [summary.strip()] if summary.strip() else []
     notes.append(f"Read automatically from {lst.url}; {len(rules)} rules, verdicts in `rules`.")
+    if lst.is_pool:
+        size = lst.budget_total_usd or lst.available_usd
+        pool = f"${size:,.0f} " if size else ""
+        notes.append(f"Pool campaign: a {pool}budget split by views when the pool ends (no rate per 1,000 views).")
     if detail.hidden_requirements or detail.hidden_references:
         notes.append(
             f"The public page hides {detail.hidden_requirements} requirement(s) and {detail.hidden_references} file(s) "
@@ -109,6 +116,8 @@ def build_campaign(
         "allow_stream_download": bool(twitch),
         "stream_channels": channels or (list(channels_hint) if twitch else []),
         "auto_register_vods": bool(twitch),
+        # Streamers by game (2026-12-08): the account posts one game, so a streamer's other games are never clipped.
+        "twitch_game": app.discovery.twitch_game if twitch else None,
         "recent_vod_days": int(recency[0].params["days"]) if recency else None,
         "min_clip_s": max(10.0, float(lo)) if lo is not None else None,
         "max_clip_s": min(90.0, float(hi)) if hi is not None else None,
@@ -126,7 +135,8 @@ def build_campaign(
 
 def layout_for(rules: Sequence[CampaignRule]) -> str:
     """`stacked` (facecam on top, never another layout) when a supported rule requires the streamer's face."""
-    return "stacked" if _supported(rules, "show_streamer_face") else "auto"
+    face = _supported(rules, "show_streamer_face") or _supported(rules, "streamer_focus")
+    return "stacked" if face else "auto"
 
 
 def page_text_path(data_dir: Path, slug: str) -> Path:

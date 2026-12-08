@@ -148,14 +148,14 @@ def test_dry_run_checks_rules_and_writes_nothing(
         assert s.scalar(select(func.count()).select_from(CostRow)) == 4
 
 
-def test_live_run_logs_gaps_and_sends_a_join_button(
+def test_live_run_logs_gaps_and_defers_a_join_it_cannot_make_now(
     settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
 ) -> None:
     fake = FakeAnthropic(default=answer_by_page)
     run_discovery(settings, db, directory=FakeDirectory(pages), claude=claude(fake, db, settings), now=NOW)  # type: ignore[arg-type]
     with session_scope(db) as s:
         rows = {r.url: r for r in s.scalars(select(DiscoveredCampaignRow))}
-        assert rows[url("a")].decision == "join_button"  # crweb is off in the example config
+        assert rows[url("a")].decision == "deferred"  # crweb is off in the example config: tried again next run
         assert rows[url("b")].decision == "skipped"
         gap = s.scalars(select(RuleGapRow)).one()
         assert (gap.stage, gap.category, gap.verdict) == ("pre_join", "audio_requirements", "unsupported")
@@ -178,6 +178,48 @@ def test_contentrewards_campaign_goes_to_the_joiner_when_automation_is_on(
     fake = FakeAnthropic(default=answer_by_page)
     run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), joiner=joiner, now=NOW)  # type: ignore[arg-type]
     assert joined == [url("a")]
+
+
+def test_joins_in_one_run_wait_a_random_few_minutes_between_them(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    """Invariant 15 (2026-12-06): no join count limit; a random gap from crweb.join_spacing_s between two joins."""
+    app = settings.app.model_copy(update={"crweb": settings.app.crweb.model_copy(update={"enabled": True})})
+    on = Settings(app, settings.secrets, settings.env)
+    pages = dict(pages)
+    pages["https://contentrewards.com/c/discover/gtavi"] = directory(
+        card("a", title="Streamer A GTA 6 Clipping"), card("d", title="Streamer A GTA 6 Clipping, part 2")
+    )
+    pages[url("d")] = detail_page("d", description=GOOD)
+    joined: list[str] = []
+    slept: list[float] = []
+
+    def joiner(detail: Any, rules: Any, ext: Any) -> str:
+        joined.append(detail.listing.url)
+        return "joined"
+
+    fake = FakeAnthropic(default=answer_by_page)
+    run_discovery(
+        on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), joiner=joiner, now=NOW,  # type: ignore[arg-type]
+        sleep=slept.append,
+    )  # fmt: skip
+    assert sorted(joined) == sorted([url("a"), url("d")])
+    assert len(slept) == 1
+    low, high = on.app.crweb.join_spacing_s
+    assert low <= slept[0] <= high
+
+
+def test_rule_checks_have_no_count_limit_but_stop_at_the_daily_spend_cap(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    d = settings.app.discovery.model_copy(update={"rules_cap_usd_per_day": 0.000001})
+    on = Settings(settings.app.model_copy(update={"discovery": d}), settings.secrets, settings.env)
+    fake = FakeAnthropic(default=answer_by_page)
+    report = run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on), now=NOW)  # type: ignore[arg-type]
+    capped = [c for c in report.items if any("rule-check spend cap" in r for r in c.reasons)]
+    assert len(capped) == 1  # the first check spent past the tiny cap; the second waits for tomorrow
+    with session_scope(db) as s:
+        assert s.scalar(select(func.count()).select_from(CostRow).where(CostRow.stage == "discovery_rules")) >= 1
 
 
 def test_an_unchanged_skipped_page_is_not_extracted_again(
@@ -380,7 +422,7 @@ def test_rules_shown_only_after_joining_do_not_block_the_join(settings: Settings
         settings, db, directory=FakeDirectory(_defer_pages()), claude=claude(fake, db, settings), now=NOW
     )  # type: ignore[arg-type]
     c = report.items[0]
-    assert c.decision == "join_button"
+    assert c.decision == "deferred"
     assert c.reasons == []
     assert len(c.deferred) == 2
     assert "checked after joining" in report.markdown()

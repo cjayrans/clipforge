@@ -135,6 +135,11 @@ class AccountFacts(_Strict):
     engagement_rate_pct: float | None = Field(default=None, ge=0, le=100)
     followers: dict[Platform, int] = Field(default_factory=dict)
     as_of: date | None = None
+    socials_connected: bool | None = Field(
+        default=None,
+        description="The posting accounts are connected/verified on the operator's Content Rewards profile (one-time "
+        "account setup that briefs require before paying). None = not known yet.",
+    )
 
 
 class AccountSet(_Strict):
@@ -145,7 +150,7 @@ class AccountSet(_Strict):
 
 
 class DiscoveryConfig(_Strict):
-    """finder-v3: nightly read of the public Content Rewards discover directory (no login, plain HTTP)."""
+    """finder-v3: read of the public Content Rewards discover directory every 2 hours (no login, plain HTTP)."""
 
     enabled: bool = False
     directory_urls: list[str] = Field(default_factory=list, description="Public discover pages of the niche.")
@@ -154,14 +159,35 @@ class DiscoveryConfig(_Strict):
         default_factory=list, description="Campaign types we never clip, by title (sound, music, logo campaigns)."
     )
     min_rate_per_1k: float = Field(default=0.75, ge=0)
-    min_budget_left_pct: float = Field(default=40.0, ge=0, le=100)
-    max_campaigns_checked: int = Field(default=10, gt=0, le=50, description="Rule extractions per night (spend).")
+    min_budget_left_usd: float = Field(default=500.0, ge=0, description="Dollars left (Carson 2026-12-06: $500).")
+    rules_cap_usd_per_day: float = Field(
+        default=2.0, gt=0, le=20, description="Rule-check (Sonnet) spend per day; no count limit (2026-12-06)."
+    )
     page_delay_s: tuple[float, float] = (3.0, 10.0)
-    run_at: time = time(22, 30)
-    jitter_minutes: int = Field(default=40, ge=0, le=120)
+    every_minutes: int = Field(default=120, ge=30, le=1440, description="Run every N minutes (Carson: every 2 h).")
+    jitter_minutes: int = Field(default=15, ge=0, le=60)
     account_set: str | None = Field(default=None, description="Account set discovered campaigns post from.")
     moment_profile: str | None = Field(default=None, description="Profile for discovered stream-clipping campaigns.")
     rules_model: str = "claude-sonnet-5-5"
+    # Streamers by game (2026-12-08): most streamer campaigns never name a game. With `twitch_game` set, a campaign in
+    # one of `streamer_categories` that fails only the niche keywords still counts when a Twitch channel it links has
+    # at least `game_share_min_pct` % of its last `game_share_days` days of viewer clips in that category; streamer
+    # campaigns are then clipped only where that category was live (`CampaignIn.twitch_game`).
+    twitch_game: str | None = Field(default=None, description="The niche's Twitch category name, e.g. a game title.")
+    game_share_min_pct: float = Field(default=20.0, gt=0, le=100)
+    game_share_days: int = Field(default=7, ge=1, le=30)
+    streamer_categories: list[str] = Field(
+        default_factory=lambda: ["Streamer", "Gaming", "Entertainment", "Twitch", "Content Creator", "PC Gaming"],
+        description="Directory categories whose campaigns get the Twitch category check.",
+    )
+    max_pages: int = Field(default=10, ge=1, le=30, description="Pages followed per directory URL (100 cards each).")
+    accept_pools: bool = Field(
+        default=False,
+        description="Also check pool campaigns (a fixed budget split by views when the pool ends; no rate per 1K).",
+    )
+    game_check_hours: int = Field(
+        default=24, ge=1, le=168, description="A streamer found not playing the game is checked again after this."
+    )
 
     @model_validator(mode="after")
     def _delay_order(self) -> Self:
@@ -180,8 +206,8 @@ class CRWebConfig(_Strict):
     headless: bool = True
     delay_s: tuple[float, float] = (4.0, 15.0)
     nav_timeout_s: float = Field(default=30.0, gt=0, le=120)
-    max_joins_per_night: int = Field(default=3, ge=0, le=3)  # per local day (invariant 15, 2026-12-06)
-    max_joins_per_week: int = Field(default=10, ge=0, le=10)
+    # Invariant 15 (2026-12-06): no count limit; each gap between two joins is drawn at random from this range.
+    join_spacing_s: tuple[float, float] = (180.0, 480.0)
     min_submit_spacing_s: float = Field(default=90.0, ge=30)
     submit_margin_minutes: int = Field(default=4, ge=1, le=20, description="Stop trying this long before deadline.")
 
@@ -189,6 +215,8 @@ class CRWebConfig(_Strict):
     def _delay_order(self) -> Self:
         if not 1 <= self.delay_s[0] <= self.delay_s[1]:
             raise ValueError("crweb.delay_s must be [low, high] with 1 <= low <= high")
+        if not 120 <= self.join_spacing_s[0] <= self.join_spacing_s[1]:  # compliance.MIN_JOIN_GAP_S
+            raise ValueError("crweb.join_spacing_s must be [low, high] with 120 <= low <= high")
         return self
 
 

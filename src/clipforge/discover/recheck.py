@@ -102,7 +102,9 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
     try:
         with browser.open() as cr:
             cr.goto(url)
-            if not cr.present(sel.joined_marker):
+            # the page renders after load: wait for either button before deciding (2026-12-08: an instant check
+            # found nothing on a joined campaign)
+            if cr.wait_any([sel.joined_marker, sel.join_button], "the campaign page") != sel.joined_marker:
                 with session_scope(factory) as s:
                     pace.finish(s, action_id, "not_joined")
                 return f"{name}: the page does not show it as joined; nothing changed."

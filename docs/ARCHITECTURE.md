@@ -321,7 +321,7 @@ service functions as the buttons, actor operator. Joins from the chat use `disco
 | weekly_learning | Sat 08:15 |
 | monthly_report | first Sun 08:00 |
 | heartbeat | every 60 s |
-| campaign_discovery (finder-v3) | `discovery.run_at` (22:30) + up to `jitter_minutes`; off unless `discovery.enabled` |
+| campaign_discovery (finder-v3) | every `discovery.every_minutes` (120) + up to `jitter_minutes` (15); off unless `discovery.enabled` |
 | cr_submit | every 60 s; off unless `crweb.enabled` and selectors verified. A disabled Submit button closes only that campaign (`submit.block_campaign`: DRAINED when the page names the budget, else PAUSED; its open submissions MISSED; one `campaign_closed` alert), no halt |
 | cr_preflight | every 60 s, acts from 5 min before the Arm message and in the 20 min before the first slot: a paced read (kind `read`, no clicks) of each ACTIVE contentrewards.com campaign with approved/scheduled clips; Submit off -> `block_campaign` before anything posts (`crweb/preflight.py`) |
 | cr_rejections | Sat 07:30 |
@@ -358,6 +358,14 @@ expires. A run that produces no clips sends an alert saying why.
   then holds. `discover/recheck.py`: `cf discover recheck <id>` and a nightly re-check (max 2) of PAUSED
   contentrewards.com campaigns checked with an older catalogue (paced read, pace kind `read`, no join click).
   The checked text is saved next to the campaign JSON (`data/campaigns/<slug>.page.txt`).
+- 2026-12-08 streamers by game: discovery follows each directory's `nextPageHref` (up to `discovery.max_pages`;
+  `/c/discover/clipping` has about 500 cards, the GTA VI page about 30). A card in `discovery.streamer_categories`
+  that fails only the niche keywords is checked on Twitch (`GameCheck`: Get Games, then Get Clips of each linked
+  channel over `game_share_days`; it counts at `game_share_min_pct` % of clips in `discovery.twitch_game`; a "not
+  playing" result is kept `game_check_hours` in the stored reason). Discovered streamer campaigns get
+  `twitch_game`: the recorder keeps each stream's category timeline (`chat_streams.games_json`), `chat/link.py`
+  queues a VOD only with at least 10 minutes of the game, and `pipeline._rank_crowd` excludes every span outside it
+  (`rank/crowd/games.py`: the timeline, else viewer clips' `game_id`; no data = not ranked). Migration 0007.
 - `crweb/browser.py` (Playwright persistent context in `data/browser/cr-profile`, stop rules), `pace.py`
   (`cr_actions`), `join.py`, `submit.py`, `status.py`, `ops.py` (`cf cr login|inspect|resume`). Selectors in
   `config/crweb_selectors.yaml` (generic UI, `verified: false` until checked with `cf cr inspect`).

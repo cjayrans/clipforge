@@ -62,7 +62,8 @@ class Listing:
     budget_spent_usd: float | None
     creators: int | None
     requires_application: bool
-    kind: str  # cpm, bounty, ...
+    kind: str  # cpm, pool, bounty, ...
+    available_usd: float | None = None  # `availableBudgetRaw`: the only budget a pool card shows
 
     @property
     def hosted_on(self) -> HostedOn:
@@ -77,8 +78,13 @@ class Listing:
     @property
     def budget_left_usd(self) -> float | None:
         if self.budget_total_usd is None or self.budget_spent_usd is None:
-            return None
+            return self.available_usd
         return max(0.0, self.budget_total_usd - self.budget_spent_usd)
+
+    @property
+    def is_pool(self) -> bool:
+        """A pool campaign: a fixed budget split by views when it ends (no rate per 1K)."""
+        return self.kind == "pool"
 
 
 @dataclass
@@ -161,10 +167,49 @@ def parse_directory(html: str, *, base: str = BASE) -> list[Listing]:
             creators=int(o["creatorCountRaw"]) if isinstance(o.get("creatorCountRaw"), int) else None,
             requires_application=bool(o.get("requiresApplication")),
             kind=str(o.get("type") or ""),
+            available_usd=_f(o.get("availableBudgetRaw")),
         )
     if not out:
         raise DirectoryError("no campaigns found on the discover page (page format changed?)")
     return list(out.values())
+
+
+def next_page_url(html: str, *, base: str = BASE) -> str | None:
+    """The directory's next page (`nextPageHref` in the flight payload, e.g. `/c/discover/clipping?page=2`), or None
+    on the last page. Only a same-site discover path is followed."""
+    for o in flight_objects(html):
+        href = o.get("nextPageHref")
+        if isinstance(href, str) and href.startswith("/c/discover"):
+            return urljoin(base, href)
+    return None
+
+
+TWITCH_LOGIN_RE = re.compile(r"twitch\.tv/(?!videos\b|directory\b|p/|search\b)([A-Za-z0-9_]{3,25})\b", re.I)
+
+
+def twitch_logins(text: str) -> list[str]:
+    """Twitch channel logins linked in a campaign's text, lower case, first seen first."""
+    out: list[str] = []
+    for m in TWITCH_LOGIN_RE.finditer(text):
+        login = m.group(1).lower()
+        if login not in out:
+            out.append(login)
+    return out
+
+
+_TITLE_NOISE = re.compile(
+    r"\$+[\d,.]+k?|\b(?:clip(?:s|ping|pers)?|campaign|pool|official|twitch|streams?|vods?|cpm|per|1k|views?|"
+    r"the|my|and|get|paid|to)\b",
+    re.I,
+)
+
+
+def name_from_title(title: str) -> str:
+    """The streamer's name a campaign title most likely starts with: the part before the first separator, without
+    amounts and clipping words ('$$2,500 Pilat Clipping Campaign' -> 'Pilat'; 'Clip Astrid Wett – $1.25 per 1K
+    views' -> 'Astrid Wett'). Only used for an exact Twitch name match."""
+    head = re.split(r"\s[|–—:\-]\s|\s[x×]\s|[|–—(\[]", title, maxsplit=1)[0]
+    return re.sub(r"\s+", " ", _TITLE_NOISE.sub(" ", head)).strip(" .,!-$")
 
 
 def visible_text(html: str) -> str:

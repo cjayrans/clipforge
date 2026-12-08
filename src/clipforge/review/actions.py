@@ -288,7 +288,7 @@ def _campaigns(rt: Runtime, action: Action) -> str:
     if paused:
         lines.append(f"Joined but not clipped (rules don't fit): {', '.join(paused)}.")
     if report.by("deferred"):
-        lines.append("Some had to wait: the join limit is 3 a day, 10 a week.")
+        lines.append("Some had to wait: joins are spaced a few minutes apart. The next check picks them up.")
     return "\n".join(lines)
 
 

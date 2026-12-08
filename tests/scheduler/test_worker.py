@@ -340,12 +340,12 @@ def test_worker_never_runs_live_in_tests(settings: Settings) -> None:
     assert date(2026, 11, 24)  # keep the date import honest for readers of the fixtures above
 
 
-def test_discovery_runs_nightly_inside_its_jitter_window(settings: Settings) -> None:
-    after = datetime(2026, 11, 28, 12, 0, tzinfo=NY)
-    for _ in range(5):
-        nxt = fire(settings, "campaign_discovery", after)
-        start = datetime(2026, 11, 28, 22, 30, tzinfo=NY)
-        assert start <= nxt <= start + timedelta(minutes=settings.app.discovery.jitter_minutes)
+def test_discovery_runs_every_two_hours_inside_its_jitter_window(settings: Settings) -> None:
+    d = settings.app.discovery
+    assert d.every_minutes == 120  # Carson 2026-12-06: every 2 hours
+    spec = next(s for s in build_jobs(settings) if s.id == "campaign_discovery")
+    assert spec.trigger.interval == timedelta(minutes=120)
+    assert spec.trigger.jitter == d.jitter_minutes * 60
 
 
 def test_chat_watch_alerts_once_an_hour_when_the_recorder_is_silent(

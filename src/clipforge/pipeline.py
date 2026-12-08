@@ -68,6 +68,7 @@ from clipforge.db import (
     ApprovalRow,
     CampaignRow,
     CandidateRow,
+    ChatStreamRow,
     ClipRow,
     FlagRow,
     PostRow,
@@ -86,7 +87,7 @@ from clipforge.ingest.download import DownloadError, GDriveClient, download_sour
 from clipforge.ingest.inbox import scan_inbox
 from clipforge.ingest.models import clip_windows, facecam_from_row, set_source_status, store_facecam
 from clipforge.ingest.purge import purge_if_done
-from clipforge.ingest.twitch_helix import HelixClient
+from clipforge.ingest.twitch_helix import HelixClient, HelixError
 from clipforge.publish.dispatcher import expire_campaign_clips, release_clip
 from clipforge.publish.queries import campaign_model, lineage
 from clipforge.qa.checks import FaceCheckFn, default_face_check, qa_clip
@@ -94,6 +95,7 @@ from clipforge.qa.preview import TELEGRAM_VIDEO_LIMIT_BYTES, preview_for_telegra
 from clipforge.qa.probe import ProbeError, ProbeResult, probe
 from clipforge.rank.claude_client import ClaudeClient, RankError
 from clipforge.rank.copy import RankResult, rank_source, write_copy
+from clipforge.rank.crowd import games as crowd_games
 from clipforge.rank.crowd import inputs as crowd_inputs
 from clipforge.rank.crowd.finder import find_moments
 from clipforge.rank.crowd.gemini_client import GeminiClient, GeminiError
@@ -947,11 +949,22 @@ class Pipeline:
                 data_dir=self.settings.data_dir,
             )  # fmt: skip
             duration = src.duration_s or transcript.duration_s
+            timeline: list[Any] = []
+            if inputs.chat_stream_id is not None:
+                chat_row = s.get(ChatStreamRow, inputs.chat_stream_id)
+                timeline = list(chat_row.games_json or []) if chat_row is not None else []
+        exclude = list(used)
+        if campaign.twitch_game:  # streamers by game: never a moment outside the campaign's game
+            off, how = self._off_game(campaign.twitch_game, helix, inputs, timeline, duration)
+            inputs.notes.append(how)
+            if off is None:
+                raise _StageFailed(f"rank: {how}")
+            exclude += off
         with costs.stage("watch"):
             result, run = find_moments(
                 client=self._gemini, source_id=source_id, src=local_path, duration_s=duration, campaign=campaign,
                 profile=profile, clips=inputs.clips, chat=inputs.chat, chat_gaps=inputs.gaps,
-                bots=self.settings.app.chat.bot_logins, words=sorted_words(transcript), exclude=used,
+                bots=self.settings.app.chat.bot_logins, words=sorted_words(transcript), exclude=exclude,
                 scratch=self.settings.data_dir / "tmp", runner=self.deps.crowd_runner,
             )  # fmt: skip
         if inputs.notes:
@@ -962,6 +975,29 @@ class Pipeline:
                     s, alerts.RANK_EMPTY, source_id, f"source {source_id}: Gemini stopped early: {run.stopped}"[:1000]
                 )
         return result
+
+    @staticmethod
+    def _off_game(
+        game: str,
+        helix: HelixClient | None,
+        inputs: crowd_inputs.CrowdInputs,
+        timeline: list[Any],
+        duration: float,
+    ) -> tuple[list[tuple[float, float]] | None, str]:
+        """Spans of the VOD outside `game`, or None when none of it was the game (or nothing says which)."""
+        game_id = None
+        if not timeline and helix is not None:
+            try:
+                game_id = helix.game_id(game)
+            except HelixError as exc:
+                return None, f"{game}: category lookup failed ({exc})"
+        origin = inputs.vod.created_at.timestamp() if inputs.vod is not None else None
+        spans, how = crowd_games.game_spans(
+            game=game, game_id=game_id, duration_s=duration, timeline=timeline, origin_ts=origin, clips=inputs.clips
+        )
+        if not spans:
+            return None, how
+        return crowd_games.off_game(spans, duration), how
 
     def _rank_moments(
         self,

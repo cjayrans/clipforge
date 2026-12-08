@@ -23,7 +23,7 @@ from typing import Literal
 from clipforge.schemas import RuleCategory
 
 Kind = Literal["field", "policy", "fact", "operator", "none"]
-CATALOGUE_VERSION = 4  # 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
+CATALOGUE_VERSION = 6  # 2026-12-08: streamer_focus (field), same_niche_audience (policy), connected_socials (fact); v4 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
 # original_clips, no_platform_branding, operator_action (operator); v3: no_ai_editing policy, audience facts assumed met
 
 
@@ -47,6 +47,8 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("copy_style", "field", C.OTHER, "Tone or style for captions and hooks (params.text)."),
     Capability("creative_quality", "policy", C.OTHER, "A quality bar: creative, viral, high-quality, engaging edits with strong hooks, not basic or low-effort clips (every clip is judged by a model watching it and needs a minimum score; hooks and captions are written per clip)."),
     Capability("show_streamer_face", "field", C.REQUIRED_OVERLAY, "The streamer's face / facecam must be visible in every video (rendered facecam-on-top layout)."),
+    Capability("streamer_focus", "field", C.OTHER, "Videos must feature the streamer (or the named creators) as the primary focus, or must contain them throughout and not only in the intro (rendered facecam-on-top layout: the streamer is on screen for the whole clip; a clip without the facecam is never made)."),
+    Capability("same_niche_audience", "policy", C.ACCOUNT_REQUIREMENTS, "The account's usual audience must not be in a vastly different niche from the campaign. Met: the account posts only its one niche (a game) and discovery joins only campaigns whose footage is that niche."),
     Capability("overlay_image", "field", C.REQUIRED_OVERLAY, "A supplied image (banner, logo, watermark) must be visible on every video (params.urls: links to the image or the assets folder, if shown)."),
     Capability("requirements_doc", "policy", C.OTHER, "A pointer to an external requirements document (Google Doc, Notion, web page) with more rules (params.urls). Its text is read and its rules are listed separately."),
     Capability("original_clips", "policy", C.BANNED_CONTENT, "Clips must be original: cut by us from the source, not stolen from or recycled from other clippers or the streamer's own pages, no fake reactions."),
@@ -63,6 +65,7 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("english", "policy", C.OTHER, "Captions or content in English."),
     Capability("audience_tier1_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum share of viewers from tier-1 countries such as US/UK/CA/AU (params.percent)."),
     Capability("engagement_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum engagement rate of the account (params.percent)."),
+    Capability("connected_socials", "fact", C.ACCOUNT_REQUIREMENTS, "Verify your Content Rewards account by connecting your social accounts (TikTok, Instagram, YouTube) before you can be paid: a one-time account setting, not a per-campaign task."),
     Capability("followers_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum followers (params.count, params.platforms when given)."),
     Capability("dedicated_account", "none", C.ACCOUNT_REQUIREMENTS, "A themed or dedicated account only for this streamer/campaign/game."),
     Capability("required_sound", "none", C.AUDIO_REQUIREMENTS, "A specific song or sound must be used or added."),
@@ -81,6 +84,18 @@ TOPIC_SKIP_RULES = {
     "spoiler": "story_reveal", "spoilers": "story_reveal", "story": "story_reveal", "ending": "story_reveal",
     "cutscene": "cutscene", "cutscenes": "cutscene", "menu": "no_event", "menus": "no_event", "loading": "no_event",
 }  # fmt: skip
+# Topics a brief bans that the `negative_portrayal` skip rule and the copy prompt cover (2026-12-08): matched by these
+# word stems, because briefs name them in many ways ("negative portrayal of <creator>", "hate farming", "drama").
+NEGATIVE_TOPIC_STEMS = (
+    "negative", "hate farm", "hatefarm", "drama", "rage-bait", "rage bait", "ragebait", "pile-on", "pile on",
+    "false narrative", "controvers", "defam", "mocking", "humiliat", "bad light",
+)  # fmt: skip
+NEGATIVE_SKIP_RULE = "negative_portrayal"
+# Banned topics we never produce by construction (2026-12-08): no custom thumbnails are uploaded (the platforms pick a
+# frame of the clip), and every caption is English (prompt clip_copy).
+MET_TOPIC_STEMS = (
+    "thumbnail", "japanese", "non-english", "non english", "foreign language", "other language", "other languages",
+)  # fmt: skip
 TOPIC_REVIEW_FLAGS = {
     "nudity": "sexual", "sexual": "sexual", "nsfw": "sexual", "gore": "graphic", "graphic": "graphic", "violence": "graphic",
 }  # fmt: skip

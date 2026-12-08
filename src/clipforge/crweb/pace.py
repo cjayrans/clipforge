@@ -2,27 +2,40 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import random
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from clipforge import compliance
 from clipforge.config import Settings
-from clipforge.costs import day_start_utc
 from clipforge.db import CRActionRow, utcnow
 
 
-def counts(session: Session, settings: Settings, *, now: datetime | None = None) -> compliance.PaceCounts:
-    """Joins tonight (operator-timezone day) and in the last 7 days (attempts count, whatever their outcome), and
-    seconds since the last action of any kind."""
+def counts(session: Session, *, now: datetime | None = None) -> compliance.PaceCounts:
+    """Seconds since the last join attempt (whatever its outcome) and since the last action of any kind."""
     now = now or utcnow()
-    joins = select(func.count()).select_from(CRActionRow).where(CRActionRow.kind == "join")
-    tonight = session.scalar(joins.where(CRActionRow.at >= day_start_utc(now, settings.app.tz))) or 0
-    week = session.scalar(joins.where(CRActionRow.at >= now - timedelta(days=7))) or 0
+    last_join = session.scalar(select(func.max(CRActionRow.at)).where(CRActionRow.kind == "join"))
     last = session.scalar(select(func.max(CRActionRow.at)))
-    since = (now - last).total_seconds() if last is not None else None
-    return compliance.PaceCounts(int(tonight), int(week), since)
+    return compliance.PaceCounts(
+        _since(now, last_join),
+        _since(now, last),
+    )
+
+
+def _since(now: datetime, at: datetime | None) -> float | None:
+    if at is None:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)
+    return (now - at).total_seconds()
+
+
+def join_gap_s(settings: Settings, rng: random.Random | None = None) -> float:
+    """A random gap to wait between two joins, from `crweb.join_spacing_s` (invariant 15)."""
+    low, high = settings.app.crweb.join_spacing_s
+    return (rng or random).uniform(low, high)
 
 
 def check(session: Session, settings: Settings, kind: str, *, now: datetime | None = None) -> None:
@@ -30,9 +43,8 @@ def check(session: Session, settings: Settings, kind: str, *, now: datetime | No
     cfg = settings.app.crweb
     compliance.assert_pace(
         kind,
-        counts(session, settings, now=now),
-        max_per_night=cfg.max_joins_per_night,
-        max_per_week=cfg.max_joins_per_week,
+        counts(session, now=now),
+        join_gap_s=cfg.join_spacing_s[0],
         min_spacing_s=cfg.min_submit_spacing_s,
     )
 

@@ -25,6 +25,7 @@ class ViewerClip:
     views: int
     title: str = ""
     creator: str = ""
+    game_id: str = ""  # the Twitch category when the clip was made ("" when not given)
 
     @property
     def weight(self) -> float:
@@ -62,6 +63,7 @@ def match_clips(
             views=views,
             title=str(c.get("title") or "")[:120],
             creator=str(c.get("creator_name") or "")[:40],
+            game_id=str(c.get("game_id") or ""),
         )
     return sorted(out.values(), key=lambda v: (-v.views, v.start_s))
 

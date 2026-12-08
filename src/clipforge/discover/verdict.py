@@ -20,7 +20,14 @@ from typing import Any
 
 from clipforge.compliance import quote_on_page
 from clipforge.config import AccountFacts
-from clipforge.discover.capabilities import BY_ID, TOPIC_REVIEW_FLAGS, TOPIC_SKIP_RULES
+from clipforge.discover.capabilities import (
+    BY_ID,
+    MET_TOPIC_STEMS,
+    NEGATIVE_SKIP_RULE,
+    NEGATIVE_TOPIC_STEMS,
+    TOPIC_REVIEW_FLAGS,
+    TOPIC_SKIP_RULES,
+)
 from clipforge.schemas import CampaignRule, Platform, RuleCategory, RuleVerdict
 
 LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
@@ -68,6 +75,7 @@ class JudgeContext:
     overlay_ok: bool | None = None  # None: not prepared (before joining); True: image found and placed
     overlay_problem: str = ""
     today: date = field(default_factory=lambda: datetime.now(UTC).date())
+    skip_rules: frozenset[str] = frozenset()  # skip rule ids of the moment profile discovered campaigns use
 
 
 def rule_key(text: str) -> str:
@@ -114,6 +122,27 @@ def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
             if len(stem) >= 4 and login.startswith(stem):
                 return [login]
     return []
+
+
+# A rule that asks for something ("must use a custom thumbnail", "add Japanese subtitles") is not a ban.
+REQUIRE_WORDS = ("must use", "must add", "must include", "must have", "required", "add a", "use a custom", "upload a")
+
+
+def _doc_was_read(url: str, read: frozenset[str]) -> bool:
+    """A link the brief shows shortened ("…/d/1E6aK…") counts as read when a read document's key starts with it."""
+    short = url.split("\u2026", 1)[0].removesuffix("...")
+    key = doc_key(short)
+    if short != url:
+        return any(k.startswith(key) for k in read)
+    return key in read
+
+
+def negative_topic(topic: str, ctx: JudgeContext) -> bool:
+    """A banned "negative portrayal / drama / hate farming" topic: covered when the moment profile discovered
+    campaigns use has the `negative_portrayal` skip rule (Gemini rejects such moments) - the copy prompt never
+    writes it either."""
+    t = topic.lower()
+    return NEGATIVE_SKIP_RULE in ctx.skip_rules and any(stem in t for stem in NEGATIVE_TOPIC_STEMS)
 
 
 def needs_operator(rule: CampaignRule) -> bool:
@@ -167,13 +196,14 @@ def _rule(r: ExtractedRule, verdict: RuleVerdict, why: str = "", params: dict[st
 
 
 # A policy or style capability is SUPPORTED without parameters, so its quote must read like it (the model picks the
-# capability; this keeps "use the trending sound" mapped to copy_style from activating a campaign).
+# capability; this keeps "use the trending sound" mapped to copy_style from activating a campaign). `streamer_focus`
+# has no guard: a wrong match only forces the facecam-on-top layout (stricter, never looser).
 POLICY_WORDS: dict[str, tuple[str, ...]] = {
     "never_delete_posts": ("delete", "remove", "stay up", "stay live", "keep", "days", "live for"),
     "no_engagement_bait": ("engagement", "bait", "bot", "fake", "buy", "view farm", "follow for follow"),
     "one_campaign_per_post": ("one campaign", "other campaign", "another campaign", "only once", "repost", "reupload"),
     "max_similar_clips": ("similar", "identical", "same clip", "same moment", "duplicate"),
-    "english": ("english",),
+    "english": ("english", "language", "japanese", "spanish", "french", "german", "foreign"),
     "vertical_hd": ("9:16", "vertical", "hd", "1080", "quality", "watermark", "black bar"),
     "copy_style": ("tone", "style", "caption", "funny", "humor", "humour", "meme", "vibe", "hook", "voice"),
     "creative_quality": ("creative", "viral", "quality", "basic", "low effort", "low-effort", "engaging",
@@ -182,6 +212,8 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
                        "make your own"),
     "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
     "show_streamer_face": ("face", "facecam", "webcam", "camera"),
+    "connected_socials": ("connect", "verify", "verif", "link your"),
+    "same_niche_audience": ("niche", "audience", "similar content", "same content", "same type"),
 }  # fmt: skip
 STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
 
@@ -233,6 +265,14 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     decided_in_code = cap is not None and (cap.kind in ("operator", "fact") or cap.id == "requirements_doc")
     if r.unclear and not decided_in_code:
         return _rule(r, Q, r.why or "the model could not read this rule clearly")
+    if cap is None or cap.kind == "none" or cap.id == "banned_topics":
+        # Wording we never produce or always prevent, however the model mapped it (2026-12-08: the same thumbnail
+        # rule came back as banned_topics on one read and as no capability on the next).
+        low = r.text.lower()
+        if any(stem in low for stem in MET_TOPIC_STEMS) and not any(w in low for w in REQUIRE_WORDS):
+            return _rule(r, S, "never produced: no custom thumbnails are uploaded and every caption is English")
+        if negative_topic(low, ctx):
+            return _rule(r, S, "prevented: moments that portray anyone negatively are rejected (skip rule)")
     if cap is None:
         return _rule(r, U, r.why or "no pipeline capability matches this rule")
     if cap.kind == "none":
@@ -292,7 +332,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, S, params={"text": str(p.get("text") or r.text)[:500]})
         case "creative_quality":
             return _rule(r, S, params={"text": r.text[:500]})
-        case "show_streamer_face":
+        case "show_streamer_face" | "streamer_focus":
             return _rule(r, S)
         case "overlay_image":
             if ctx.overlay_ok is None:
@@ -302,14 +342,21 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, U, ctx.overlay_problem or "no usable image found for the overlay")
         case "requirements_doc":
             urls = [u for u in _strs(p.get("urls")) if u.startswith("http")]
-            missing = [u for u in urls if doc_key(u) not in ctx.docs_read]
+            missing = [u for u in urls if not _doc_was_read(u, ctx.docs_read)]
             if (urls and not missing) or (not urls and ctx.docs_read and not ctx.docs_failed):
                 return _rule(r, S, "the linked document was read; its rules are checked one by one")
             failed = "; ".join(ctx.docs_failed)[:300]
             return _rule(r, Q, f"linked document not read: {', '.join(missing) or failed or 'no link found'}")
         case "banned_topics":
             topics = [t.lower() for t in _strs(p.get("topics"))]
-            unknown = [t for t in topics if t not in TOPIC_SKIP_RULES and t not in TOPIC_REVIEW_FLAGS]
+            unknown = [
+                t
+                for t in topics
+                if t not in TOPIC_SKIP_RULES
+                and t not in TOPIC_REVIEW_FLAGS
+                and not negative_topic(t, ctx)
+                and not any(stem in t for stem in MET_TOPIC_STEMS)
+            ]
             if not topics:
                 return _rule(r, Q, "no topics named")
             if unknown:
@@ -337,6 +384,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             | "original_clips"
             | "no_platform_branding"
             | "no_ai_editing"
+            | "same_niche_audience"
         ):
             return _rule(r, S)
         case "audience_tier1_min" | "engagement_min":
@@ -347,6 +395,13 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             if have is None:  # Carson, 2026-12-04: treat as met until real analytics numbers are in config
                 return _rule(r, S, f"assumed met (needs {need:g}%): no analytics number entered yet")
             return _rule(r, S) if have >= need else _rule(r, U, f"needs {need:g}%, the account has {have:g}%")
+        case "connected_socials":
+            if ctx.facts.socials_connected is True:
+                return _rule(r, S, "the posting accounts are connected on Content Rewards (operator, account facts)")
+            if ctx.facts.socials_connected is False:
+                return _rule(r, U, "the posting accounts are not connected on Content Rewards")
+            # Carson 2026-12-08: never asked; assumed met (like follower counts) until the fact says otherwise
+            return _rule(r, S, "assumed met: posting accounts connected on Content Rewards (not recorded yet)")
         case "followers_min":
             need = _num(p.get("count"))
             plats = [x.lower() for x in _strs(p.get("platforms"))] or sorted(ours)

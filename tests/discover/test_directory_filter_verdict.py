@@ -13,7 +13,7 @@ from clipforge.schemas import Platform, RuleVerdict
 from tests.discover.pages import card, detail_page, directory, url
 
 OURS = [Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE]
-CFG = DiscoveryConfig(enabled=True, niche_keywords=["gta 6", "gta vi"], min_rate_per_1k=0.75, min_budget_left_pct=40)
+CFG = DiscoveryConfig(enabled=True, niche_keywords=["gta 6", "gta vi"], min_rate_per_1k=0.75, min_budget_left_usd=500)
 PAGE = (
     "Clip Streamer A's GTA 6 streams from twitch.tv/streamer_a. Only clips from the last 7 days. "
     "Every caption must include #StreamerA. Clips 15-60 seconds. No spoilers. Accounts need 40% US audience. "
@@ -48,7 +48,7 @@ def test_detail_page_merges_both_campaign_objects() -> None:
     [
         ({"title": "Cooking show clips", "description": "food", "category": "Food"}, "not the niche"),
         ({"payoutSortRaw": 0.5}, "rate"),
-        ({"budgetSpentRaw": 4000.0}, "budget left 20%"),
+        ({"budgetSpentRaw": 4600.0}, "budget left $400 < $500"),
         ({"platforms": ["facebook"]}, "none of our platforms"),
         ({"requiresApplication": True}, "application"),
         ({"type": "bounty"}, "per-view"),
@@ -173,3 +173,101 @@ def test_only_after_join_unclear_rules_are_deferred() -> None:
     assert "assumed met" in facts.why
     vague = ExtractedRule("Use the official sound", "other", None, unclear=True, why="which sound?")
     assert not judge(vague, ctx).deferred
+
+
+def test_quotes_match_through_html_entities() -> None:
+    """2026-12-08: a page with "Streamer&#x27;s" and a quote with the double-escaped "&amp;#x27;" are the same text."""
+    from clipforge.discover.verdict import quote_found
+
+    page = "Get paid to clip content from Streamer&#x27;s social media platforms!"
+    assert quote_found("Get paid to clip content from Streamer&amp;#x27;s social media platforms!", page)
+    assert quote_found("Get paid to clip content from Streamer's social media platforms!", page)
+    assert not quote_found("Get paid to clip content from Other's platforms", page)
+
+
+def test_negative_portrayal_topics_are_covered_by_the_profile_skip_rule() -> None:
+    """2026-12-08: "cannot portray the creator in a negative light", "no hate farming" are enforced by the
+    `negative_portrayal` skip rule (Gemini rejects such moments) and the copy prompt."""
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Videos cannot portray the creator in a negative light. No hate farming. No spoilers about aliens."
+    raw = [
+        ExtractedRule("Videos cannot portray the creator in a negative light.", "banned_content", "banned_topics",
+                      {"topics": ["negative portrayal of the creator"]}),
+        ExtractedRule("No hate farming.", "banned_content", "banned_topics", {"topics": ["hate farming"]}),
+        ExtractedRule("No spoilers about aliens.", "banned_content", "banned_topics", {"topics": ["aliens"]}),
+    ]  # fmt: skip
+    base = JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts())
+    with_rule = JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts(),
+                             skip_rules=frozenset({"negative_portrayal"}))  # fmt: skip
+    assert [r.verdict.value for r in judge_all(raw, base)] == ["unsupported", "unsupported", "unsupported"]
+    assert [r.verdict.value for r in judge_all(raw, with_rule)] == ["supported", "supported", "unsupported"]
+
+
+def test_the_discovery_profile_has_the_negative_portrayal_skip_rule() -> None:
+    from clipforge.rank.profile import load_profile
+
+    assert "negative_portrayal" in {r.id for r in load_profile("gta6-streamer").skip_rules}
+
+
+def test_focus_niche_and_never_produced_topics_are_supported() -> None:
+    """2026-12-08 (catalogue v5): "must feature the creator as the primary focus" (stacked layout), "audience may not
+    be in a vastly different niche" (one-niche account), and banned thumbnails / non-English captions (never made)."""
+    from clipforge.config import AccountFacts
+    from clipforge.discover import campaign_gen
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = ("Submitted videos must feature the creator as the primary focus of the video. Accounts usual audience may "
+            "not be in a vastly different niche. No Japanese captions, repetitive thumbnails.")  # fmt: skip
+    raw = [
+        ExtractedRule("Submitted videos must feature the creator as the primary focus of the video.", "other",
+                      "streamer_focus", {}),
+        ExtractedRule("Accounts usual audience may not be in a vastly different niche.", "account_requirements",
+                      "same_niche_audience", {}),
+        ExtractedRule("No Japanese captions, repetitive thumbnails.", "banned_content", "banned_topics",
+                      {"topics": ["japanese captions", "repetitive thumbnails"]}),
+    ]  # fmt: skip
+    rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
+    assert [r.verdict.value for r in rules] == ["supported", "supported", "supported"]
+    assert campaign_gen.layout_for(rules) == "stacked"
+
+
+def test_connected_socials_is_a_one_time_account_fact() -> None:
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Before you can be paid, you need to verify your account by connecting your socials."
+    raw = [ExtractedRule(page, "account_requirements", "connected_socials", {})]
+
+    def verdict(v: bool | None) -> str:
+        facts = AccountFacts(socials_connected=v)
+        return judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=facts))[0].verdict.value
+
+    assert (verdict(True), verdict(False), verdict(None)) == ("supported", "unsupported", "supported")
+
+
+def test_never_produced_wording_is_supported_however_it_was_mapped() -> None:
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Repetitive/Non Content Matching Thumbnails. You must use a custom thumbnail."
+    raw = [
+        ExtractedRule("Repetitive/Non Content Matching Thumbnails", "banned_content", None, {}),
+        ExtractedRule("You must use a custom thumbnail.", "other", None, {}),
+    ]
+    rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
+    assert [r.verdict.value for r in rules] == ["supported", "unsupported"]
+
+
+def test_a_shortened_doc_link_counts_as_read_when_the_full_one_was() -> None:
+    from clipforge.discover.docs import doc_links
+    from clipforge.discover.verdict import _doc_was_read, doc_key
+
+    full = "https://docs.google.com/document/d/1E6aKQtlztz8aHXfP8B0ohk91ZBcok0DsQz5GLCE9mwM/edit?tab=t.0"
+    short = "https://docs.google.com/document/d/1E6aKQtlztz8aHXfP8B0ohk9…"
+    assert doc_links(f"see {short} and {full}") == [full]
+    read = frozenset({doc_key(full)})
+    assert _doc_was_read(short, read)
+    assert _doc_was_read(full, read)
+    assert not _doc_was_read("https://docs.google.com/document/d/zzzzzzzzzzzz/edit", read)

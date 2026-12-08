@@ -111,7 +111,7 @@ def test_a_captcha_during_join_halts_everything(on: Settings, db: sessionmaker[S
     with session_scope(db) as s:
         assert s.scalars(select(CampaignRow)).all() == []
     decision, page = run(on, db, JOINED, GOOD_RULES)
-    assert decision == "join_button"  # halted: no browser until the operator resumes
+    assert decision == "deferred"  # halted: no browser until resumed; the next discovery run tries again
     assert page.actions == []
 
 
@@ -204,4 +204,19 @@ def test_a_join_that_never_shows_the_joined_page_halts(on: Settings, db: session
     decision, _ = run(on, db, screens, GOOD_RULES)
     assert decision != "joined"
     with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).all() == []
+
+
+def test_a_greyed_out_join_button_skips_that_campaign_without_a_halt(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-08: a closed or full campaign's Join button is disabled; that campaign is skipped (join_failed, never
+    retried) and automation goes on - it used to halt everything for a day and a half."""
+    from clipforge.crweb.browser import halted
+
+    closed = {CAMP: Screen(CAMP, elements={"text=Join Campaign": "", "main": "This campaign is full."},
+                           disabled={"text=Join Campaign"})}  # fmt: skip
+    decision, page = run(on, db, closed, GOOD_RULES)
+    assert decision == "join_failed"
+    assert ("click", "text=Join Campaign") not in page.actions
+    with session_scope(db) as s:
+        assert halted(s) is None
         assert s.scalars(select(CampaignRow)).all() == []

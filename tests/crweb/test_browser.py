@@ -118,34 +118,25 @@ def test_automation_off_or_unverified_selectors_do_nothing(settings: Settings, d
     assert not auto_submits(settings, CAMP, made_in=PublishMode.LIVE)  # the example config ships with automation off
 
 
-def test_pace_three_joins_a_day_ten_a_week(on: Settings, db: sessionmaker[Session]) -> None:
+def test_pace_joins_have_no_count_limit_only_a_random_gap(on: Settings, db: sessionmaker[Session]) -> None:
+    gap = on.app.crweb.join_spacing_s[0]
     with session_scope(db) as s:
-        for i in range(3):
-            pace.check(s, on, "join", now=NOW + timedelta(minutes=10 * i))
-            pace.record(s, "join", CAMP, "ok", now=NOW + timedelta(minutes=10 * i))
-        with pytest.raises(ComplianceError, match="tonight"):
-            pace.check(s, on, "join", now=NOW + timedelta(minutes=40))
-        for day in (1, 2):
-            for i in range(3):
-                pace.record(s, "join", CAMP, "failed", now=NOW + timedelta(days=day, minutes=10 * i))  # attempts count
-        pace.record(s, "join", CAMP, "ok", now=NOW + timedelta(days=3))
-        with pytest.raises(ComplianceError, match="this week"):
-            pace.check(s, on, "join", now=NOW + timedelta(days=3, hours=2))
-        pace.check(s, on, "join", now=NOW + timedelta(days=8))
-
-
-def test_actions_are_spaced_out(on: Settings, db: sessionmaker[Session]) -> None:
-    with session_scope(db) as s:
-        pace.record(s, "submit", CAMP, "ok", now=NOW)
+        t = NOW
+        for _ in range(15):  # more than the old 3-a-day / 10-a-week caps: no count limit (2026-12-06)
+            pace.check(s, on, "join", now=t)
+            pace.record(s, "join", CAMP, "ok", now=t)
+            t += timedelta(seconds=gap + 1)
+        with pytest.raises(ComplianceError, match="between joins"):
+            pace.check(s, on, "join", now=t - timedelta(seconds=gap / 2))
         with pytest.raises(ComplianceError, match="min 90s"):
-            pace.check(s, on, "submit", now=NOW + timedelta(seconds=30))
-        pace.check(s, on, "submit", now=NOW + timedelta(seconds=91))
+            pace.check(s, on, "submit", now=t - timedelta(seconds=gap + 1) + timedelta(seconds=30))
+        pace.check(s, on, "submit", now=t - timedelta(seconds=gap + 1) + timedelta(seconds=91))
 
 
 def test_config_can_never_loosen_the_pace() -> None:
-    counts = compliance.PaceCounts(joins_tonight=3, joins_this_week=3, seconds_since_last_action=None)
+    counts = compliance.PaceCounts(seconds_since_last_join=30, seconds_since_last_action=None)
     with pytest.raises(ComplianceError):
-        compliance.assert_pace("join", counts, max_per_night=5, max_per_week=20, min_spacing_s=0)
+        compliance.assert_pace("join", counts, join_gap_s=0, min_spacing_s=0)
 
 
 def _live_post(

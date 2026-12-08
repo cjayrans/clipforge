@@ -18,6 +18,9 @@ from clipforge.schemas import RuleCategory
 PROMPT_NAME = "rules_extract"
 KINDS = ("stream_clipping", "talk_clipping", "sound", "logo", "ugc", "edits", "other")
 PAGE_MAX_CHARS = 30_000
+# Long briefs (20-30 rules with quotes and reasons) ran past 8000 output tokens on 2026-12-06. 16000 stays under
+# the SDK's non-streaming ceiling.
+MAX_TOKENS = 16_000
 
 
 class RulesError(RuntimeError):
@@ -86,7 +89,7 @@ def extract_rules(client: ClaudeClient, page: str, *, model: str, prompt: Prompt
         "$categories", ", ".join(c.value for c in RuleCategory)
     )
     try:
-        res = client.json_output(model=model, system=system, user=user, schema=schema(), max_tokens=8000)
+        res = client.json_output(model=model, system=system, user=user, schema=schema(), max_tokens=MAX_TOKENS)
     except RankError as exc:
         raise RulesError(f"rule extraction failed: {exc}") from exc
     data = res.data if isinstance(res.data, dict) else {}

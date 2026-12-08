@@ -1,6 +1,9 @@
-"""Invariant 15: at most 3 joins a day and 10 a week (2026-12-06), actions spaced out; config only stricter."""
+"""Invariant 15 (Carson, 2026-12-06): no join count limit; joins one at a time, a random few minutes apart (never under
+compliance.MIN_JOIN_GAP_S); every Content Rewards action spaced out."""
 
 from __future__ import annotations
+
+import random
 
 import pytest
 from pydantic import ValidationError
@@ -10,25 +13,37 @@ from clipforge.compliance import ComplianceError
 from clipforge.config import CRWebConfig
 
 
-def counts(tonight: int, week: int, since: float | None = None) -> compliance.PaceCounts:
-    return compliance.PaceCounts(tonight, week, since)
+def counts(since_join: float | None, since_action: float | None = None) -> compliance.PaceCounts:
+    return compliance.PaceCounts(since_join, since_action)
 
 
-def test_join_limits() -> None:
-    limits = {"max_per_night": 3, "max_per_week": 10, "min_spacing_s": 90}
-    compliance.assert_pace("join", counts(2, 9), **limits)
-    with pytest.raises(ComplianceError, match="tonight"):
-        compliance.assert_pace("join", counts(3, 3), **limits)
-    with pytest.raises(ComplianceError, match="this week"):
-        compliance.assert_pace("join", counts(0, 10), **limits)
+def test_joins_have_no_count_limit_only_a_gap() -> None:
+    limits = {"join_gap_s": 180, "min_spacing_s": 90}
+    compliance.assert_pace("join", counts(None), **limits)  # first join ever
+    compliance.assert_pace("join", counts(181, 181), **limits)
+    with pytest.raises(ComplianceError, match="min 180s between joins"):
+        compliance.assert_pace("join", counts(100, 100), **limits)
     with pytest.raises(ComplianceError, match="min 90s"):
-        compliance.assert_pace("submit", counts(0, 0, since=10), **limits)
+        compliance.assert_pace("submit", counts(None, since_action=10), **limits)
+    compliance.assert_pace("submit", counts(5, since_action=95), **limits)  # the join gap only spaces joins
 
 
-def test_config_cannot_raise_the_caps() -> None:
+def test_the_join_gap_floor_cannot_be_lowered() -> None:
     with pytest.raises(ValidationError):
-        CRWebConfig(max_joins_per_night=4)
+        CRWebConfig(join_spacing_s=(60, 120))
     with pytest.raises(ValidationError):
-        CRWebConfig(max_joins_per_week=11)
-    with pytest.raises(ComplianceError):  # and the guard clamps anyway
-        compliance.assert_pace("join", counts(3, 3), max_per_night=9, max_per_week=99, min_spacing_s=0)
+        CRWebConfig(join_spacing_s=(300, 200))
+    with pytest.raises(ComplianceError, match="min 120s"):  # and the guard keeps its floor anyway
+        compliance.assert_pace("join", counts(119), join_gap_s=1, min_spacing_s=0)
+
+
+def test_gaps_are_random_inside_the_configured_range() -> None:
+    from clipforge.crweb import pace
+
+    class S:
+        class app:  # noqa: N801 - a stand-in for Settings.app
+            crweb = CRWebConfig()
+
+    gaps = {round(pace.join_gap_s(S, random.Random(seed)), 1) for seed in range(20)}  # type: ignore[arg-type]
+    assert len(gaps) > 10
+    assert all(180 <= g <= 480 for g in gaps)

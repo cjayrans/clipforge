@@ -41,7 +41,7 @@ from clipforge.publish.manual_url import PostUrlError, attach_post_url, submissi
 from clipforge.review import actions, keyboards
 from clipforge.review.assistant import Answer, make_asker
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
-from clipforge.review.discovery import send_pending_confirmations, send_pending_join_buttons
+from clipforge.review.discovery import send_pending_confirmations
 from clipforge.review.evening import (
     arm_evening,
     hand_done,
@@ -551,7 +551,6 @@ async def background_tick(deps: BotDeps, *, beat: bool) -> None:
         ("previews", lambda: send_pending_previews(deps.factory, deps.settings, deps.notifier)),
         ("alerts", lambda: deliver_pending_alerts(deps.factory, deps.notifier)),
         ("vod proposals", lambda: send_pending_vod_proposals(deps.factory, deps.notifier)),
-        ("join buttons", lambda: send_pending_join_buttons(deps.factory, deps.notifier)),
         ("rule confirmations", lambda: send_pending_confirmations(deps.factory, deps.notifier)),
     ):
         try:

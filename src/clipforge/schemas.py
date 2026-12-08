@@ -377,6 +377,10 @@ class CampaignIn(BaseModel):
         default_factory=list, description="Every rule read from the brief, with its verdict (discovery fills this)."
     )
     source_page_url: HttpUrl | None = Field(default=None, description="The page the rules were read from.")
+    # Added 2026-12-08 (streamers by game): the account's niche is one game, but a streamer campaign covers every
+    # stream. When set, only the parts of a stream where this Twitch category was live are clipped (category timeline
+    # recorded while live, else viewer clips' categories); a VOD with none of it is not registered.
+    twitch_game: str | None = Field(default=None, min_length=1, max_length=100)
 
     @property
     def hosted_on(self) -> HostedOn:
