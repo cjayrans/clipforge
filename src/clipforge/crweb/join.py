@@ -28,7 +28,7 @@ from clipforge import compliance
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
 from clipforge.crweb import pace
-from clipforge.crweb.browser import Browser, CRSession, Selectors, StopAutomation
+from clipforge.crweb.browser import Browser, CRSession, JoinBlocked, Selectors, StopAutomation
 from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
 from clipforge.discover import assets, campaign_gen, confirm, gaps, recheck
 from clipforge.discover.capabilities import CATALOGUE_VERSION
@@ -188,12 +188,20 @@ def join_campaign(
         with browser.open() as cr:
             cr.goto(url)
             if not cr.present(sel.joined_marker):
+                why = cr.join_blocked()
+                if why is not None:
+                    raise JoinBlocked(why)
                 cr.click(sel.join_button, "Join Campaign button")
                 seen = cr.wait_any([sel.joined_marker, sel.join_confirm], "the joined campaign page")
                 if seen != sel.joined_marker:  # a confirm dialog came first
                     cr.click(sel.join_confirm, "the join confirm button")
                     cr.wait_any([sel.joined_marker], "the joined campaign page")
             brief = read_joined_brief(cr, sel)
+    except JoinBlocked as exc:  # that campaign only: never joined, never retried (join_failed), no halt
+        with session_scope(factory) as s:
+            pace.finish(s, action_id, "failed", f"join blocked: {exc.reason}"[:500])
+        log.info("join of %s skipped: %s", url, exc.reason)
+        return "join_failed"
     except StopAutomation as exc:
         with session_scope(factory) as s:
             pace.finish(s, action_id, "halted", str(exc))

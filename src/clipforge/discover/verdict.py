@@ -20,7 +20,13 @@ from typing import Any
 
 from clipforge.compliance import quote_on_page
 from clipforge.config import AccountFacts
-from clipforge.discover.capabilities import BY_ID, TOPIC_REVIEW_FLAGS, TOPIC_SKIP_RULES
+from clipforge.discover.capabilities import (
+    BY_ID,
+    NEGATIVE_SKIP_RULE,
+    NEGATIVE_TOPIC_STEMS,
+    TOPIC_REVIEW_FLAGS,
+    TOPIC_SKIP_RULES,
+)
 from clipforge.schemas import CampaignRule, Platform, RuleCategory, RuleVerdict
 
 LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
@@ -68,6 +74,7 @@ class JudgeContext:
     overlay_ok: bool | None = None  # None: not prepared (before joining); True: image found and placed
     overlay_problem: str = ""
     today: date = field(default_factory=lambda: datetime.now(UTC).date())
+    skip_rules: frozenset[str] = frozenset()  # skip rule ids of the moment profile discovered campaigns use
 
 
 def rule_key(text: str) -> str:
@@ -114,6 +121,14 @@ def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
             if len(stem) >= 4 and login.startswith(stem):
                 return [login]
     return []
+
+
+def negative_topic(topic: str, ctx: JudgeContext) -> bool:
+    """A banned "negative portrayal / drama / hate farming" topic: covered when the moment profile discovered
+    campaigns use has the `negative_portrayal` skip rule (Gemini rejects such moments) - the copy prompt never
+    writes it either."""
+    t = topic.lower()
+    return NEGATIVE_SKIP_RULE in ctx.skip_rules and any(stem in t for stem in NEGATIVE_TOPIC_STEMS)
 
 
 def needs_operator(rule: CampaignRule) -> bool:
@@ -309,7 +324,11 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, Q, f"linked document not read: {', '.join(missing) or failed or 'no link found'}")
         case "banned_topics":
             topics = [t.lower() for t in _strs(p.get("topics"))]
-            unknown = [t for t in topics if t not in TOPIC_SKIP_RULES and t not in TOPIC_REVIEW_FLAGS]
+            unknown = [
+                t
+                for t in topics
+                if t not in TOPIC_SKIP_RULES and t not in TOPIC_REVIEW_FLAGS and not negative_topic(t, ctx)
+            ]
             if not topics:
                 return _rule(r, Q, "no topics named")
             if unknown:

@@ -81,6 +81,13 @@ TOPIC_SKIP_RULES = {
     "spoiler": "story_reveal", "spoilers": "story_reveal", "story": "story_reveal", "ending": "story_reveal",
     "cutscene": "cutscene", "cutscenes": "cutscene", "menu": "no_event", "menus": "no_event", "loading": "no_event",
 }  # fmt: skip
+# Topics a brief bans that the `negative_portrayal` skip rule and the copy prompt cover (2026-12-08): matched by these
+# word stems, because briefs name them in many ways ("negative portrayal of <creator>", "hate farming", "drama").
+NEGATIVE_TOPIC_STEMS = (
+    "negative", "hate farm", "hatefarm", "drama", "rage-bait", "rage bait", "ragebait", "pile-on", "pile on",
+    "false narrative", "controvers", "defam", "mocking", "humiliat", "bad light",
+)  # fmt: skip
+NEGATIVE_SKIP_RULE = "negative_portrayal"
 TOPIC_REVIEW_FLAGS = {
     "nudity": "sexual", "sexual": "sexual", "nsfw": "sexual", "gore": "graphic", "graphic": "graphic", "violence": "graphic",
 }  # fmt: skip

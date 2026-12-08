@@ -163,10 +163,12 @@ def judge_context(
     app = settings.app
     acct = app.account_sets[app.discovery.account_set or next(iter(app.account_sets))]
     lo, hi = 12.0, 45.0
+    skips: frozenset[str] = frozenset()
     if app.discovery.moment_profile:
         try:
-            w = load_profile(app.discovery.moment_profile).window
-            lo, hi = w.min_s, w.max_s
+            profile = load_profile(app.discovery.moment_profile)
+            lo, hi = profile.window.min_s, profile.window.max_s
+            skips = frozenset(r.id for r in profile.skip_rules)
         except ProfileError:
             pass
     per_evening = max(len(app.slots.weekdays), len(app.slots.saturday), len(app.slots.sunday))
@@ -183,6 +185,7 @@ def judge_context(
         max_clip_s=hi,
         submit_minutes=app.submission_window_minutes,
         posts_per_evening=per_evening,
+        skip_rules=skips,
     )
 
 

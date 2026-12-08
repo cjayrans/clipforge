@@ -183,3 +183,29 @@ def test_quotes_match_through_html_entities() -> None:
     assert quote_found("Get paid to clip content from Streamer&amp;#x27;s social media platforms!", page)
     assert quote_found("Get paid to clip content from Streamer's social media platforms!", page)
     assert not quote_found("Get paid to clip content from Other's platforms", page)
+
+
+def test_negative_portrayal_topics_are_covered_by_the_profile_skip_rule() -> None:
+    """2026-12-08: "cannot portray the creator in a negative light", "no hate farming" are enforced by the
+    `negative_portrayal` skip rule (Gemini rejects such moments) and the copy prompt."""
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Videos cannot portray the creator in a negative light. No hate farming. No spoilers about aliens."
+    raw = [
+        ExtractedRule("Videos cannot portray the creator in a negative light.", "banned_content", "banned_topics",
+                      {"topics": ["negative portrayal of the creator"]}),
+        ExtractedRule("No hate farming.", "banned_content", "banned_topics", {"topics": ["hate farming"]}),
+        ExtractedRule("No spoilers about aliens.", "banned_content", "banned_topics", {"topics": ["aliens"]}),
+    ]  # fmt: skip
+    base = JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts())
+    with_rule = JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts(),
+                             skip_rules=frozenset({"negative_portrayal"}))  # fmt: skip
+    assert [r.verdict.value for r in judge_all(raw, base)] == ["unsupported", "unsupported", "unsupported"]
+    assert [r.verdict.value for r in judge_all(raw, with_rule)] == ["supported", "supported", "unsupported"]
+
+
+def test_the_discovery_profile_has_the_negative_portrayal_skip_rule() -> None:
+    from clipforge.rank.profile import load_profile
+
+    assert "negative_portrayal" in {r.id for r in load_profile("gta6-streamer").skip_rules}

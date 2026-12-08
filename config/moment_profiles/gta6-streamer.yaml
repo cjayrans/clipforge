@@ -246,6 +246,15 @@ skip_rules:
     description: Lingering, close-up gore is the point of the moment - dismemberment, decapitation, mutilated
       bodies. Ordinary GTA shooting, blood splatter, kills and deaths are NOT this.
     action: reject
+  # Most streamer briefs (2026-12-08): "videos cannot portray the creator ... in a negative light", "no hate farming",
+  # "no negative false narratives", "no rage-bait or drama framing".
+  - id: negative_portrayal
+    label: Makes someone look bad
+    description: The moment's point is to mock, humiliate or embarrass the streamer, a guest, chat or a brand, or it is
+      drama - an argument, a controversy, an insult aimed at a real person, a pile-on or something cut to make anyone
+      look bad or to suggest a false story. Ordinary in-game failure, trash talk between friends that is clearly
+      playful, and funny deaths are NOT this.
+    action: reject
   - id: cutscene_part
     label: Partly cutscene
     description: A cutscene takes up a large part of the window, but the streamer's reaction is the point.

@@ -50,6 +50,11 @@ class SubmitBlocked(RuntimeError):
         super().__init__(reason)
 
 
+class JoinBlocked(SubmitBlocked):
+    """The campaign page is the expected, signed-in one, but its Join button is disabled (full, closed, out of
+    budget). A campaign-level stop like SubmitBlocked: that campaign is not joined, automation goes on."""
+
+
 # Words of the notice Content Rewards shows next to a disabled Submit button (seen 2026-12-06: "This campaign is out
 # of budget. Scheduled payouts still go out..."). Generic: no campaign data.
 BLOCK_WORDS = ("budget", "paused", "ended", "closed", "no longer", "not accepting", "full", "limit")
@@ -279,6 +284,20 @@ class CRSession:
         if reason == NO_REASON:
             raise StopAutomation("unexpected_page", "Submit clip is greyed out and the page says no reason")
         return reason
+
+    def join_blocked(self) -> str | None:
+        """On a signed-in campaign page not joined yet: why Join is off (the page's notice, or a plain fallback), or
+        None when it can be clicked. A greyed-out Join closes only that campaign (full, out of budget, closed): no
+        click, no halt (2026-12-08: one closed campaign halted all automation for a day and a half). A signed-out page
+        still halts after the click (the sign-in prompt it leads to, invariant 14)."""
+        if self.enabled(self.sel.join_button, "the Join Campaign button"):
+            return None
+        try:
+            text = self.text(self.sel.brief_container, "the campaign page")
+        except StopAutomation:
+            text = ""
+        reason = block_reason(text)
+        return "the Join Campaign button is greyed out" if reason == NO_REASON else reason
 
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
