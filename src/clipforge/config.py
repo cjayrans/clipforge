@@ -164,6 +164,21 @@ class DiscoveryConfig(_Strict):
     account_set: str | None = Field(default=None, description="Account set discovered campaigns post from.")
     moment_profile: str | None = Field(default=None, description="Profile for discovered stream-clipping campaigns.")
     rules_model: str = "claude-sonnet-5-5"
+    # Streamers by game (2026-12-08): most streamer campaigns never name a game. With `twitch_game` set, a campaign in
+    # one of `streamer_categories` that fails only the niche keywords still counts when a Twitch channel it links has
+    # at least `game_share_min_pct` % of its last `game_share_days` days of viewer clips in that category; streamer
+    # campaigns are then clipped only where that category was live (`CampaignIn.twitch_game`).
+    twitch_game: str | None = Field(default=None, description="The niche's Twitch category name, e.g. a game title.")
+    game_share_min_pct: float = Field(default=20.0, gt=0, le=100)
+    game_share_days: int = Field(default=7, ge=1, le=30)
+    streamer_categories: list[str] = Field(
+        default_factory=lambda: ["Streamer", "Gaming", "Entertainment", "Twitch", "Content Creator", "PC Gaming"],
+        description="Directory categories whose campaigns get the Twitch category check.",
+    )
+    max_pages: int = Field(default=10, ge=1, le=30, description="Pages followed per directory URL (100 cards each).")
+    game_check_hours: int = Field(
+        default=24, ge=1, le=168, description="A streamer found not playing the game is checked again after this."
+    )
 
     @model_validator(mode="after")
     def _delay_order(self) -> Self:

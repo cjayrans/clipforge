@@ -22,7 +22,8 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -32,12 +33,22 @@ from clipforge.config import Settings
 from clipforge.crweb import pace
 from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
 from clipforge.discover import gaps, recheck
-from clipforge.discover.directory import Detail, DirectoryClient, DirectoryError, Listing, parse_detail, parse_directory
+from clipforge.discover.directory import (
+    Detail,
+    DirectoryClient,
+    DirectoryError,
+    Listing,
+    next_page_url,
+    parse_detail,
+    parse_directory,
+    twitch_logins,
+)
 from clipforge.discover.docs import Doc, Renderer, append_docs, doc_links, headless_text, read_docs
-from clipforge.discover.filter import best_rate, screen_detail, screen_listing
+from clipforge.discover.filter import NOT_NICHE, best_rate, screen_detail, screen_listing
 from clipforge.discover.recheck import Rechecker
 from clipforge.discover.rules import Extraction, RulesError, extract_rules
 from clipforge.discover.verdict import JudgeContext, blocking_before_join, judge_all
+from clipforge.ingest.twitch_helix import HelixClient, HelixError
 from clipforge.rank.claude_client import ClaudeClient
 from clipforge.rank.profile import ProfileError, load_profile
 from clipforge.review import alerts
@@ -62,6 +73,7 @@ class Checked:
     kind: str = ""
     rate: float | None = None
     deferred: list[CampaignRule] = field(default_factory=list)  # checked after joining
+    note: str = ""  # why it counts as the niche when its text doesn't say so (the streamer plays the game)
 
 
 @dataclass
@@ -200,6 +212,87 @@ def _prior(session: Session, url: str) -> DiscoveredCampaignRow | None:
     return session.scalars(select(DiscoveredCampaignRow).where(DiscoveredCampaignRow.url == url)).first()
 
 
+NOT_PLAYING = "streamer doesn't play"  # reason prefix of a streamer campaign whose channels don't play the game
+MAX_LOGINS = 3  # Twitch channels checked per campaign
+
+
+class GameCheck:
+    """Does a streamer campaign's Twitch channel play the niche game (`discovery.twitch_game`)? Get Clips over the last
+    `game_share_days`: at least `game_share_min_pct` % of the viewer clips in that category. A campaign found not
+    playing is checked again only after `game_check_hours` (the directory is read every 2 hours): the check time is
+    kept in the stored reason."""
+
+    def __init__(self, settings: Settings, helix: HelixClient | None | Literal["auto"], now: datetime) -> None:
+        self.cfg = settings.app.discovery
+        self.now = now
+        self.helix = HelixClient.from_settings(settings) if helix == "auto" else helix
+        self._game_id: str | None = None
+        self._shares: dict[str, tuple[float, int] | None] = {}
+
+    def game_id(self) -> str | None:
+        if self._game_id is None and self.helix is not None and self.cfg.twitch_game:
+            self._game_id = self.helix.game_id(self.cfg.twitch_game)
+        return self._game_id
+
+    def share(self, login: str) -> tuple[float, int] | None:
+        if login not in self._shares:
+            gid = self.game_id()
+            assert self.helix is not None
+            assert gid is not None
+            since = self.now - timedelta(days=self.cfg.game_share_days)
+            self._shares[login] = self.helix.game_share(login, gid, since=since, until=self.now)
+        return self._shares[login]
+
+    def plays(
+        self, lst: Listing, prior: DiscoveredCampaignRow | None, directory: DirectoryClient
+    ) -> tuple[bool, str, Detail | None]:
+        """(plays, why, the campaign page when it was read to find the channel)."""
+        game = self.cfg.twitch_game or ""
+        checked = checked_at(prior.reason) if prior is not None and prior.reason.startswith(NOT_PLAYING) else None
+        fresh = timedelta(hours=self.cfg.game_check_hours)
+        if prior is not None and checked is not None and self.now - checked < fresh:
+            return False, prior.reason, None
+        if self.helix is None:
+            return False, "not the niche (no Twitch credentials to check the streamer's game)", None
+        logins = twitch_logins(lst.description)
+        detail: Detail | None = None
+        if not logins:
+            try:
+                detail = parse_detail(directory.get(lst.url), lst)
+            except Exception as exc:  # noqa: BLE001 - treated as not the niche this time
+                return False, f"not the niche (page not read: {type(exc).__name__})", None
+            logins = twitch_logins(detail.page_text + " " + " ".join(detail.links))
+        if not logins:
+            return False, f"{NOT_PLAYING} {game} {self.stamp()}: no Twitch channel linked", None
+        seen: list[str] = []
+        try:
+            if self.game_id() is None:
+                return False, f"not the niche (Twitch has no category {game!r})", None
+            for login in logins[:MAX_LOGINS]:
+                got = self.share(login)
+                if got is None:
+                    continue
+                pct, n = got[0] * 100, got[1]
+                seen.append(f"{login} {pct:.0f}% of {n} clips")
+                if n and pct >= self.cfg.game_share_min_pct:
+                    days = self.cfg.game_share_days
+                    return True, f"{login} plays {game} ({pct:.0f}% of {n} clips in {days} days)", detail
+        except HelixError as exc:
+            return False, f"not the niche (Twitch check failed: {exc})"[:300], None
+        return False, f"{NOT_PLAYING} {game} {self.stamp()}: {', '.join(seen) or 'channel not found'}"[:500], None
+
+    def stamp(self) -> str:
+        return f"(checked {self.now.astimezone(UTC):%Y-%m-%d %H:%M} UTC)"
+
+
+CHECKED_RE = re.compile(r"\(checked (\d{4}-\d\d-\d\d \d\d:\d\d) UTC\)")
+
+
+def checked_at(reason: str) -> datetime | None:
+    m = CHECKED_RE.search(reason)
+    return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=UTC) if m else None
+
+
 def run_discovery(
     settings: Settings,
     factory: sessionmaker[Session],
@@ -212,6 +305,7 @@ def run_discovery(
     doc_render: Renderer | None = headless_text,
     rechecker: Rechecker | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    helix: HelixClient | None | Literal["auto"] = "auto",
 ) -> DiscoveryReport:
     app = settings.app
     cfg = app.discovery
@@ -226,13 +320,21 @@ def run_discovery(
     acct = app.account_sets[cfg.account_set or next(iter(app.account_sets))]
     ours: list[Platform] = list(acct.platforms)
     listings: dict[str, Listing] = {}
-    for url in cfg.directory_urls:
-        try:
-            for lst in parse_directory(directory.get(url)):
-                listings.setdefault(lst.url, lst)
-        except (DirectoryError, Exception) as exc:  # noqa: BLE001 - one bad page never stops the others
-            report.errors.append(f"{url}: {type(exc).__name__}: {exc}"[:300])
+    for start in cfg.directory_urls:
+        url: str | None = start
+        for _ in range(cfg.max_pages):  # every page of the directory, not only the first 100 cards (2026-12-08)
+            if url is None:
+                break
+            try:
+                html = directory.get(url)
+                for lst in parse_directory(html):
+                    listings.setdefault(lst.url, lst)
+                url = next_page_url(html)
+            except (DirectoryError, Exception) as exc:  # noqa: BLE001 - one bad page never stops the others
+                report.errors.append(f"{url}: {type(exc).__name__}: {exc}"[:300])
+                break
     report.listings = len(listings)
+    game_check = GameCheck(settings, helix, now) if cfg.twitch_game else None
     joins_tried = 0
     excluded = [k.lower() for k in cfg.exclude_title_keywords]
     ordered = sorted(listings.values(), key=lambda x: (-(x.rate_per_1k or 0.0), -(x.budget_left_usd or 0.0)))
@@ -249,6 +351,17 @@ def run_discovery(
             why = "already registered" if known else f"already {prior.decision if prior else ''}"
             report.items.append(Checked(lst, "known", [why]))
             continue
+        detail: Detail | None = None
+        if game_check is not None and screen.reasons == [NOT_NICHE] and lst.category in cfg.streamer_categories:
+            # A streamer campaign that never names the game: it counts when the streamer plays it (2026-12-08).
+            plays, why, detail = game_check.plays(lst, prior, directory)
+            screen = type(screen)(plays, [] if plays else [why])
+            if plays:
+                lst_note = why
+            else:
+                detail = None
+        else:
+            lst_note = ""
         if not screen.ok:
             report.items.append(Checked(lst, "filtered", screen.reasons, rate=lst.rate_per_1k))
             if not dry_run:
@@ -262,7 +375,7 @@ def run_discovery(
             )
             continue
         try:
-            detail = parse_detail(directory.get(lst.url), lst)
+            detail = detail or parse_detail(directory.get(lst.url), lst)
         except Exception as exc:  # noqa: BLE001
             report.errors.append(f"{lst.url}: {type(exc).__name__}: {exc}"[:300])
             report.items.append(Checked(lst, "error", [str(exc)[:200]]))
@@ -297,6 +410,7 @@ def run_discovery(
             reasons.append("no rules could be read from the page")
         decision = "skipped" if reasons else "would_join"
         item = Checked(lst, decision, reasons, rules, extraction.kind, rate, deferred=[] if hard else deferred)
+        item.note = lst_note
         report.items.append(item)
         if dry_run:
             continue
@@ -325,13 +439,16 @@ def run_discovery(
                     report.errors.append(f"{lst.url}: join failed: {type(exc).__name__}")
             else:
                 item.decision = "join_button"
-        _store(factory, lst, item.decision, "; ".join(reasons)[:2000], rules=rules, detail=detail, now=now)
+        _store(factory, lst, item.decision, ("; ".join(reasons) or item.note)[:2000], rules=rules, detail=detail,
+               now=now)  # fmt: skip
     log.info("%s", report.summary())
     joined = [c for c in report.items if c.decision == "joined"]
     if joined and not dry_run:  # Telegram only hears about discovery when something changed for it
         with session_scope(factory) as s:
             for c in joined:
                 rate = f" (pays ${c.rate:.2f} per 1,000 views)" if c.rate is not None else ""
+                if c.note:  # joined because the streamer plays the game: only those parts get clipped
+                    rate += f". {c.note.split(' (')[0]}, so only those parts of the streams get clipped"
                 alerts.raise_alert(
                     s, alerts.DISCOVERY, "discovery",
                     f"I joined a new campaign: {c.listing.title}{rate}. Nothing for you to do: its clips will show "

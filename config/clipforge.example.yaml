@@ -103,7 +103,12 @@ retention:
 
 discovery:                     # read of the public Content Rewards discover directory every 2 hours (no login)
   enabled: true
-  directory_urls: [https://contentrewards.com/c/discover/gtavi]
+  directory_urls: [https://contentrewards.com/c/discover/gtavi, https://contentrewards.com/c/discover/clipping]
+  max_pages: 10                # every page of each directory (100 cards a page; 2026-12-08)
+  twitch_game: Grand Theft Auto VI  # a streamer campaign counts when the streamer plays this (Twitch category)
+  game_share_min_pct: 20       # ...in at least this % of their viewer clips over the last game_share_days
+  game_share_days: 7
+  game_check_hours: 24         # a streamer not playing it is checked again after this
   niche_keywords: [gta 6, gta vi, gtavi, gta6, grand theft auto]
   exclude_title_keywords: [sound campaign, audio campaign, music campaign, logo campaign, "[logo", edits |]
   min_rate_per_1k: 0.75

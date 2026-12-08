@@ -7,6 +7,7 @@ import asyncio
 import gzip
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -283,3 +284,77 @@ def test_a_linked_vod_source_gets_its_recording_time(
     link.link_ended(db, settings, helix, now=T0 + timedelta(hours=4, minutes=5))  # type: ignore[arg-type]
     with session_scope(db) as s:
         assert s.scalars(select(SourceRow)).one().recorded_at == T0
+
+
+# --- streamers by game (2026-12-08) -------------------------------------------------------------------------------
+
+
+class GameHelix(FakeHelix):
+    def __init__(self, clips: list[dict[str, Any]] | None = None) -> None:
+        super().__init__()
+        self.raw_clips = clips or []
+
+    def game_id(self, name: str) -> str | None:
+        return "gta" if name == "Grand Theft Auto VI" else None
+
+    def clips(self, broadcaster_id: str, started_at: datetime, ended_at: datetime, **_: object) -> list[dict[str, Any]]:
+        return list(self.raw_clips)
+
+
+def _game_campaign(db: sessionmaker[Session]) -> int:
+    with session_scope(db) as s:
+        row = Factory(s).campaign(
+            name="Game only", stream_channels=["streamer"], allow_stream_download=True, auto_register_vods=True,
+            content_kind="game", twitch_game="Grand Theft Auto VI",
+        )  # fmt: skip
+        return row.id
+
+
+def test_the_recorder_keeps_the_category_timeline(settings: Settings, db: sessionmaker[Session], campaign: int) -> None:
+    helix, clock = FakeHelix(), Clock(T0 + timedelta(seconds=5))
+    rec = make(settings, db, helix, clock)
+    for game in ("Just Chatting", "Just Chatting", "Grand Theft Auto VI"):
+        helix.live = [LiveStream(stream_id="s1", login="streamer", user_id="77", title="t", started_at=T0,
+                                 game_name=game)]  # fmt: skip
+        asyncio.run(rec.poll_once())
+        clock.t += 60
+    with session_scope(db) as s:
+        row = s.scalars(select(ChatStreamRow)).one()
+        assert [g for _, g in row.games_json] == ["Just Chatting", "Grand Theft Auto VI"]
+
+
+def test_a_vod_without_the_game_is_not_queued_for_a_game_campaign(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    cid = _game_campaign(db)
+    rid = _ended_row(db, ended=T0 + timedelta(hours=1))
+    with session_scope(db) as s:
+        s.get(ChatStreamRow, rid).games_json = [[T0.timestamp(), "Just Chatting"]]  # type: ignore[union-attr]
+    helix = GameHelix()
+    helix.vods = [_vod("s1")]
+    link.link_ended(db, settings, helix, now=T0 + timedelta(hours=1, minutes=5))  # type: ignore[arg-type]
+    with session_scope(db) as s:
+        assert s.scalars(select(SourceRow)).all() == []
+        why = s.scalars(select(EventRow).where(EventRow.entity_id == cid, EventRow.entity == "campaign")).all()
+        assert any("not queued" in (e.detail or "") for e in why)
+
+
+def test_a_vod_with_the_game_is_queued_by_timeline_or_viewer_clips(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    _game_campaign(db)
+    rid = _ended_row(db, ended=T0 + timedelta(hours=1))
+    with session_scope(db) as s:
+        s.get(ChatStreamRow, rid).games_json = [[T0.timestamp() + 600, "Grand Theft Auto VI"]]  # type: ignore[union-attr]
+    helix = GameHelix()
+    helix.vods = [_vod("s1")]
+    link.link_ended(db, settings, helix, now=T0 + timedelta(hours=1, minutes=5))  # type: ignore[arg-type]
+    with session_scope(db) as s:
+        assert len(s.scalars(select(SourceRow)).all()) == 1
+    # no timeline (not recorded live): viewer clips decide
+    clips = [{"id": "c", "video_id": "2939", "vod_offset": 1200, "duration": 30, "view_count": 9, "game_id": "gta"}]
+    minutes, how = link.game_minutes(GameHelix(clips), _vod("s1"), "Grand Theft Auto VI", [])  # type: ignore[arg-type]
+    assert minutes >= link.MIN_GAME_MINUTES
+    assert "viewer clips" in how
+    minutes, _ = link.game_minutes(GameHelix([]), _vod("s1"), "Grand Theft Auto VI", [])  # type: ignore[arg-type]
+    assert minutes == 0

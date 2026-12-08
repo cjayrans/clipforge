@@ -179,6 +179,28 @@ class HelixClient:
         users = self._get("users", {"login": login})
         return str(users[0]["id"]) if users and users[0].get("id") else None
 
+    def game_id(self, name: str) -> str | None:
+        """Get Games `name=` (https://dev.twitch.tv/docs/api/reference/games, used 2026-12-08: data[].id, name)."""
+        games = self._get("games", {"name": name})
+        return str(games[0]["id"]) if games and games[0].get("id") else None
+
+    def game_share(self, login: str, game_id: str, *, since: datetime, until: datetime) -> tuple[float, int] | None:
+        """Share of the channel's viewer clips made in [since, until] whose category is `game_id`, and how many clips
+        that share is from (up to 100: the first page, most viewed first). None when the login doesn't exist."""
+        uid = self.user_id(login)
+        if uid is None:
+            return None
+        params = {
+            "broadcaster_id": uid,
+            "started_at": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "ended_at": until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "first": 100,
+        }
+        clips = self._get("clips", params)
+        if not clips:
+            return 0.0, 0
+        return sum(1 for c in clips if str(c.get("game_id") or "") == game_id) / len(clips), len(clips)
+
     def live_stream_ids(self, login: str) -> set[str]:
         return {str(s["id"]) for s in self._get("streams", {"user_login": login}) if s.get("id")}
 

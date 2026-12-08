@@ -6,12 +6,14 @@ Get Videos `type=archive` for the broadcaster; the archive whose `stream_id` equ
 `registry.add_source` (which runs invariant 1's checks: Twitch only with `allow_stream_download`, channel match); the
 nightly run then downloads it once VOD processing ends (a still-live VOD is refused at download). Campaigns without
 `auto_register_vods` keep the Telegram Add/Dismiss proposal. After `chat.vod_wait_hours` without a VOD the
-recording is left unlinked.
+recording is left unlinked. A campaign with `twitch_game` gets the VOD only when at least `MIN_GAME_MINUTES` of
+that category were live (recorded category timeline, else viewer clips' categories; streamers by game, 2026-12-08).
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -19,9 +21,31 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge.config import Settings
 from clipforge.db import CampaignRow, ChatStreamRow, record_event, session_scope
 from clipforge.ingest import registry
-from clipforge.ingest.twitch_helix import HelixClient
+from clipforge.ingest.twitch_helix import HelixClient, HelixError, Vod
+from clipforge.rank.crowd import games
+from clipforge.rank.crowd.clips import ViewerClip, fetch_viewer_clips
 from clipforge.review import alerts
 from clipforge.schemas import CampaignStatus
+
+MIN_GAME_MINUTES = 10.0  # a stream with less of the campaign's game than this is not downloaded
+
+
+def game_minutes(helix: HelixClient, vod: Vod, game: str, timeline: list[Any]) -> tuple[float, str]:
+    """Minutes of `game` in the VOD: the recorded category timeline, else viewer clips' categories."""
+    duration = vod.duration_s or 0.0
+    clips: list[ViewerClip] = []
+    game_id: str | None = None
+    if not timeline:
+        try:
+            game_id = helix.game_id(game)
+            clips = fetch_viewer_clips(helix, vod) if game_id else []
+        except HelixError as exc:
+            return 0.0, f"{game}: category lookup failed ({exc})"
+    spans, how = games.game_spans(
+        game=game, game_id=game_id, duration_s=duration, timeline=timeline,
+        origin_ts=vod.created_at.timestamp(), clips=clips,
+    )  # fmt: skip
+    return sum(b - a for a, b in spans) / 60, how
 
 
 def campaigns_for(session: Session, login: str) -> list[CampaignRow]:
@@ -55,7 +79,16 @@ def link_ended(factory: sessionmaker[Session], settings: Settings, helix: HelixC
             row.vod_id = vod.video_id
             row.linked_at = now
             record_event(s, "chat_stream", row.id, "ended", "linked", detail=f"VOD {vod.video_id}")
+            timeline = list(row.games_json or [])
             for camp in campaigns_for(s, login):
+                if camp.twitch_game:
+                    minutes, how = game_minutes(helix, vod, camp.twitch_game, timeline)
+                    if minutes < MIN_GAME_MINUTES:
+                        record_event(
+                            s, "campaign", camp.id, camp.status.value, camp.status.value,
+                            detail=f"VOD {vod.video_id} of {login} not queued: {how}"[:500],
+                        )  # fmt: skip
+                        continue
                 sources = registry.add_source(s, settings, camp.id, vod.url)
                 for src in sources:
                     src.recorded_at = src.recorded_at or vod.created_at

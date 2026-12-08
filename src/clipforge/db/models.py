@@ -178,6 +178,8 @@ class CampaignRow(Base):
     max_clip_s: Mapped[float | None] = mapped_column(Float)
     rules_json: Mapped[list[Any]] = mapped_column(JSON, default=list, server_default="[]")
     source_page_url: Mapped[str | None] = mapped_column(Text)
+    # migration 0007 (2026-12-08): clip only the parts of a stream where this Twitch category was live.
+    twitch_game: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[CampaignStatus] = mapped_column(
         _enum(CampaignStatus, "campaign_status"), default=CampaignStatus.ACTIVE
     )
@@ -562,3 +564,5 @@ class ChatStreamRow(Base):
     vod_id: Mapped[str | None] = mapped_column(String(32))
     source_id: Mapped[int | None] = mapped_column(ForeignKey("sources.id"))
     linked_at: Mapped[datetime | None] = mapped_column()
+    # migration 0007: [[unix_ts, category], ...] each time the live category changed (Get Streams `game_name`).
+    games_json: Mapped[list[Any]] = mapped_column(JSON, default=list, server_default="[]")

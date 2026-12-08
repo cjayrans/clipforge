@@ -44,6 +44,7 @@ from clipforge.chat.irc import (
 from clipforge.config import Settings
 from clipforge.db import CampaignRow, ChatStreamRow, record_event, session_scope
 from clipforge.ingest.twitch_helix import HelixClient, HelixError, LiveStream
+from clipforge.rank.crowd import games
 from clipforge.review import alerts
 from clipforge.schemas import CampaignStatus
 
@@ -138,6 +139,17 @@ class Recorder:
         (self.root / st.login).mkdir(parents=True, exist_ok=True)
         return Active(row_id=row_id, login=st.login, stream_id=st.stream_id, path=self.root / rel)
 
+    def _note_game(self, act: Active, st: LiveStream, now: float) -> None:
+        """Category timeline (streamers by game, 2026-12-08): one entry each time the live category changes."""
+        if not st.game_name:
+            return
+        with session_scope(self.factory) as s:
+            row = s.get(ChatStreamRow, act.row_id)
+            if row is not None:
+                timeline = games.note_game(row.games_json or [], now, st.game_name)
+                if timeline != (row.games_json or []):
+                    row.games_json = timeline
+
     def _close(self, act: Active, *, ended: bool) -> None:
         self.flush(act)
         if not ended:
@@ -194,6 +206,7 @@ class Recorder:
                 self.active[login] = self._open(st)
                 if self.conn is not None:
                     await self.conn.join(login, sleep=self.sleep)
+            self._note_game(self.active[login], st, now)
         for act in self.active.values():
             self.flush(act)
         await asyncio.to_thread(self._link)

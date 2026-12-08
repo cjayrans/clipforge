@@ -17,6 +17,9 @@ class Screen:
     reasons: list[str]
 
 
+NOT_NICHE = "not the niche"
+
+
 def niche_match(listing: Listing, keywords: Sequence[str]) -> bool:
     text = f"{listing.title} {listing.description} {listing.category}".lower()
     return any(k.lower() in text for k in keywords)
@@ -25,7 +28,7 @@ def niche_match(listing: Listing, keywords: Sequence[str]) -> bool:
 def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platform]) -> Screen:
     reasons: list[str] = []
     if not niche_match(listing, cfg.niche_keywords):
-        reasons.append("not the niche")
+        reasons.append(NOT_NICHE)
     if listing.kind not in ("cpm", ""):
         reasons.append(f"{listing.kind} campaign (only per-view campaigns)")
     if listing.requires_application:

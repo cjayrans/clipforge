@@ -8,6 +8,8 @@ operator confirmation re-checks the campaign from it). Registered ACTIVE only wh
 Rules that change the render: `show_streamer_face` sets `layout: stacked` (facecam on top; a clip without a facecam is
 never rendered another way), `overlay_image` sets `overlay` (found and placed by `discover/assets.py`),
 `creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the Gemini judge read them).
+A Twitch streamer campaign gets `twitch_game` from `discovery.twitch_game`: only the parts of its streams where that
+category was live are clipped (the account posts one game).
 """
 
 from __future__ import annotations
@@ -109,6 +111,8 @@ def build_campaign(
         "allow_stream_download": bool(twitch),
         "stream_channels": channels or (list(channels_hint) if twitch else []),
         "auto_register_vods": bool(twitch),
+        # Streamers by game (2026-12-08): the account posts one game, so a streamer's other games are never clipped.
+        "twitch_game": app.discovery.twitch_game if twitch else None,
         "recent_vod_days": int(recency[0].params["days"]) if recency else None,
         "min_clip_s": max(10.0, float(lo)) if lo is not None else None,
         "max_clip_s": min(90.0, float(hi)) if hi is not None else None,

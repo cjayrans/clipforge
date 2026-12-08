@@ -167,6 +167,29 @@ def parse_directory(html: str, *, base: str = BASE) -> list[Listing]:
     return list(out.values())
 
 
+def next_page_url(html: str, *, base: str = BASE) -> str | None:
+    """The directory's next page (`nextPageHref` in the flight payload, e.g. `/c/discover/clipping?page=2`), or None
+    on the last page. Only a same-site discover path is followed."""
+    for o in flight_objects(html):
+        href = o.get("nextPageHref")
+        if isinstance(href, str) and href.startswith("/c/discover"):
+            return urljoin(base, href)
+    return None
+
+
+TWITCH_LOGIN_RE = re.compile(r"twitch\.tv/(?!videos\b|directory\b|p/|search\b)([A-Za-z0-9_]{3,25})\b", re.I)
+
+
+def twitch_logins(text: str) -> list[str]:
+    """Twitch channel logins linked in a campaign's text, lower case, first seen first."""
+    out: list[str] = []
+    for m in TWITCH_LOGIN_RE.finditer(text):
+        login = m.group(1).lower()
+        if login not in out:
+            out.append(login)
+    return out
+
+
 def visible_text(html: str) -> str:
     text = re.sub(r"<script.*?</script>|<style.*?</style>|<svg.*?</svg>", " ", html, flags=re.S | re.I)
     text = re.sub(r"<[^>]+>", "\n", text)
