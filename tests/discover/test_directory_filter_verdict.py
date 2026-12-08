@@ -258,3 +258,16 @@ def test_never_produced_wording_is_supported_however_it_was_mapped() -> None:
     ]
     rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
     assert [r.verdict.value for r in rules] == ["supported", "unsupported"]
+
+
+def test_a_shortened_doc_link_counts_as_read_when_the_full_one_was() -> None:
+    from clipforge.discover.docs import doc_links
+    from clipforge.discover.verdict import _doc_was_read, doc_key
+
+    full = "https://docs.google.com/document/d/1E6aKQtlztz8aHXfP8B0ohk91ZBcok0DsQz5GLCE9mwM/edit?tab=t.0"
+    short = "https://docs.google.com/document/d/1E6aKQtlztz8aHXfP8B0ohk9…"
+    assert doc_links(f"see {short} and {full}") == [full]
+    read = frozenset({doc_key(full)})
+    assert _doc_was_read(short, read)
+    assert _doc_was_read(full, read)
+    assert not _doc_was_read("https://docs.google.com/document/d/zzzzzzzzzzzz/edit", read)

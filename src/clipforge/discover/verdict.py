@@ -128,6 +128,15 @@ def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
 REQUIRE_WORDS = ("must use", "must add", "must include", "must have", "required", "add a", "use a custom", "upload a")
 
 
+def _doc_was_read(url: str, read: frozenset[str]) -> bool:
+    """A link the brief shows shortened ("…/d/1E6aK…") counts as read when a read document's key starts with it."""
+    short = url.split("\u2026", 1)[0].removesuffix("...")
+    key = doc_key(short)
+    if short != url:
+        return any(k.startswith(key) for k in read)
+    return key in read
+
+
 def negative_topic(topic: str, ctx: JudgeContext) -> bool:
     """A banned "negative portrayal / drama / hate farming" topic: covered when the moment profile discovered
     campaigns use has the `negative_portrayal` skip rule (Gemini rejects such moments) - the copy prompt never
@@ -333,7 +342,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, U, ctx.overlay_problem or "no usable image found for the overlay")
         case "requirements_doc":
             urls = [u for u in _strs(p.get("urls")) if u.startswith("http")]
-            missing = [u for u in urls if doc_key(u) not in ctx.docs_read]
+            missing = [u for u in urls if not _doc_was_read(u, ctx.docs_read)]
             if (urls and not missing) or (not urls and ctx.docs_read and not ctx.docs_failed):
                 return _rule(r, S, "the linked document was read; its rules are checked one by one")
             failed = "; ".join(ctx.docs_failed)[:300]

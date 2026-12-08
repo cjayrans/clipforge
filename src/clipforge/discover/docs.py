@@ -29,7 +29,7 @@ from clipforge.discover.verdict import doc_key
 log = logging.getLogger(__name__)
 
 URL_RE = re.compile(r"https?://[^\s\"'<>()\[\]]+", re.I)
-MAX_DOCS = 4
+MAX_DOCS = 10  # 2026-12-08: a joined brief links its socials and reference files too (4 was too few)
 MAX_CHARS = 60_000
 MIN_TEXT_CHARS = 300  # less than this from plain HTTP: the page needs JavaScript, render it
 TIMEOUT_S = 30.0
@@ -62,6 +62,8 @@ def doc_links(text: str) -> list[str]:
     seen: set[str] = set()
     for m in URL_RE.finditer(text):
         url = m.group(0).rstrip(".,;:!")
+        if "\u2026" in m.group(0) or m.group(0).endswith("..."):
+            continue  # a link shortened for display ("edit?…"): its real address is in the brief's link list
         if NOT_DOCS.search(url) or not compliance.is_readable_doc_url(url):
             continue
         key = doc_key(url)
