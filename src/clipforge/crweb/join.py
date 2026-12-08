@@ -173,9 +173,9 @@ def join_campaign(
     url = detail.listing.url
     compliance.assert_automation_host(url)
     reason = browser.usable()
-    if reason is not None:
+    if reason is not None:  # tried again by the next discovery run; the operator is never asked to join
         log.info("join of %s deferred: %s", url, reason)
-        return "join_button"
+        return "deferred"
     with session_scope(factory) as s:
         try:
             pace.check(s, settings, "join", now=now)
@@ -214,13 +214,14 @@ def join_campaign(
             **(brief_kw or {}),
         )  # fmt: skip
     except RulesError as exc:
+        log.warning("brief of %s not read: %s", url, exc)
         with session_scope(factory) as s:
             alerts.raise_alert(
                 s, alerts.CAMPAIGN_PAUSED, "crweb",
-                f"Joined {detail.listing.title} but could not read its brief ({exc}); not registered: paste it with "
-                "/brief in Telegram.",
+                f"Joined {detail.listing.title} but could not read its brief yet; I'll read it again by myself on "
+                "the next check. Nothing for you to do.",
             )  # fmt: skip
-        return "join_button"
+        return "deferred"
     return decision
 
 

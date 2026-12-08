@@ -379,7 +379,8 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, S, "the posting accounts are connected on Content Rewards (operator, account facts)")
             if ctx.facts.socials_connected is False:
                 return _rule(r, U, "the posting accounts are not connected on Content Rewards")
-            return _rule(r, Q, "not known yet whether the posting accounts are connected on Content Rewards")
+            # Carson 2026-12-08: never asked; assumed met (like follower counts) until the fact says otherwise
+            return _rule(r, S, "assumed met: posting accounts connected on Content Rewards (not recorded yet)")
         case "followers_min":
             need = _num(p.get("count"))
             plats = [x.lower() for x in _strs(p.get("platforms"))] or sorted(ours)

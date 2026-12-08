@@ -7,9 +7,9 @@
    visible rule (Sonnet, `discover/rules.py`), decide each verdict in code (`discover/verdict.py`), and check that it
    is stream clipping, accepting clips and well paid on our platforms.
 3. A campaign with any unsupported or unclear rule is skipped and its rules go to the rule-gap log (stage pre_join).
-   One where every visible rule is supported is joined: on contentrewards.com by the paced browser when
-   `crweb.enabled` (crweb/join.py re-checks the full brief after joining), otherwise with a Telegram Join button and
-   the operator pastes the brief (`/brief <id>`).
+   One where every visible rule is supported is joined by the paced browser (crweb/join.py re-checks the full brief
+   after joining). When the browser can't join right now it is `deferred` and the next run tries again: the operator
+   is never asked to join or paste a brief (Carson 2026-12-08).
 
 A dry run reads the same pages and runs the same checks (Sonnet spend is real and recorded), but writes no discovery
 rows or gaps, joins nothing and sends nothing; it returns the report.
@@ -60,7 +60,7 @@ log = logging.getLogger(__name__)
 RECHECK_DAYS = 7
 RULES_STAGE = "discovery_rules"  # cost-ledger stage of rule checks (daily cap)
 # Never checked or joined again by discovery (the operator decides what happens next).
-DONE_DECISIONS = frozenset({"joined", "paused", "registered", "join_failed", "halted"})
+DONE_DECISIONS = frozenset({"joined", "paused", "registered", "join_failed"})  # "halted"/"deferred": tried again
 
 Joiner = Callable[[Detail, list[CampaignRule], Extraction], str]  # returns the decision
 
@@ -453,8 +453,8 @@ def run_discovery(
                     item.decision = "join_failed"
                     item.reasons.append(f"join failed: {type(exc).__name__}: {exc}"[:300])
                     report.errors.append(f"{lst.url}: join failed: {type(exc).__name__}")
-            else:
-                item.decision = "join_button"
+            else:  # never a manual Join message (Carson 2026-12-08): the next run joins it
+                item.decision = "deferred"
         _store(factory, lst, item.decision, ("; ".join(reasons) or item.note)[:2000], rules=rules, detail=detail,
                now=now)  # fmt: skip
     log.info("%s", report.summary())
@@ -574,7 +574,7 @@ def check_and_join(
             "(it would be joined but never clipped).",
         )
     if joiner is None or not settings.app.crweb.enabled:
-        return OneResult("join_button", "Joining is switched off right now. Ask Claude Code at the laptop.")
+        return OneResult("deferred", "Joining is switched off right now. Ask Claude Code at the laptop.")
     try:
         decision = joiner(detail, rules, extraction)
     except Exception as exc:  # noqa: BLE001
@@ -588,9 +588,8 @@ def check_and_join(
         "joined": f"Joined {title}. Every rule fits, so its streams get clipped from tonight.",
         "paused": f"Joined {title} and read its full brief, but some rules don't fit, so it won't be clipped. "
         "Nothing for you to do.",
-        "deferred": "I joined another campaign a moment ago; joins wait a few minutes apart. Ask again in 10 minutes.",
         "halted": "Content Rewards showed something unexpected (sign-in or CAPTCHA), so I stopped. Ask Claude Code.",
-        "join_button": "The browser isn't ready to join right now. Ask Claude Code at the laptop.",
+        "deferred": "I can't join right now; I'll try again by myself within 2 hours. Nothing for you to do.",
         "join_failed": "Joining didn't work this time. Ask Claude Code at the laptop.",
     }
     return OneResult(decision, texts.get(decision, f"Done: {decision}."))

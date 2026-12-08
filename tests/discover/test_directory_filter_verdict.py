@@ -244,4 +244,4 @@ def test_connected_socials_is_a_one_time_account_fact() -> None:
         facts = AccountFacts(socials_connected=v)
         return judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=facts))[0].verdict.value
 
-    assert (verdict(True), verdict(False), verdict(None)) == ("supported", "unsupported", "unclear")
+    assert (verdict(True), verdict(False), verdict(None)) == ("supported", "unsupported", "supported")

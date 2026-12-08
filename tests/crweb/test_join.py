@@ -111,7 +111,7 @@ def test_a_captcha_during_join_halts_everything(on: Settings, db: sessionmaker[S
     with session_scope(db) as s:
         assert s.scalars(select(CampaignRow)).all() == []
     decision, page = run(on, db, JOINED, GOOD_RULES)
-    assert decision == "join_button"  # halted: no browser until the operator resumes
+    assert decision == "deferred"  # halted: no browser until resumed; the next discovery run tries again
     assert page.actions == []
 
 

@@ -148,14 +148,14 @@ def test_dry_run_checks_rules_and_writes_nothing(
         assert s.scalar(select(func.count()).select_from(CostRow)) == 4
 
 
-def test_live_run_logs_gaps_and_sends_a_join_button(
+def test_live_run_logs_gaps_and_defers_a_join_it_cannot_make_now(
     settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
 ) -> None:
     fake = FakeAnthropic(default=answer_by_page)
     run_discovery(settings, db, directory=FakeDirectory(pages), claude=claude(fake, db, settings), now=NOW)  # type: ignore[arg-type]
     with session_scope(db) as s:
         rows = {r.url: r for r in s.scalars(select(DiscoveredCampaignRow))}
-        assert rows[url("a")].decision == "join_button"  # crweb is off in the example config
+        assert rows[url("a")].decision == "deferred"  # crweb is off in the example config: tried again next run
         assert rows[url("b")].decision == "skipped"
         gap = s.scalars(select(RuleGapRow)).one()
         assert (gap.stage, gap.category, gap.verdict) == ("pre_join", "audio_requirements", "unsupported")
@@ -422,7 +422,7 @@ def test_rules_shown_only_after_joining_do_not_block_the_join(settings: Settings
         settings, db, directory=FakeDirectory(_defer_pages()), claude=claude(fake, db, settings), now=NOW
     )  # type: ignore[arg-type]
     c = report.items[0]
-    assert c.decision == "join_button"
+    assert c.decision == "deferred"
     assert c.reasons == []
     assert len(c.deferred) == 2
     assert "checked after joining" in report.markdown()

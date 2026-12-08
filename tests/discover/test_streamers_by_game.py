@@ -121,7 +121,7 @@ def test_without_twitch_credentials_nothing_is_guessed(settings: Settings, db: s
     fake = FakeAnthropic(default=lambda _b: json_text(RULES))
     report = run_discovery(s, db, directory=FakeDirectory(pages()), claude=claude(fake, db, s), joiner=None, now=NOW,
                            helix=None, dry_run=True)  # fmt: skip
-    assert report.by("would_join", "join_button") == []
+    assert report.by("would_join", "deferred") == []
     assert all("no Twitch credentials" in c.reasons[0] for c in report.by("filtered") if "Streamer" in c.listing.title)
 
 
