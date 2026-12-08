@@ -25,6 +25,7 @@ TikTok branded content and private posts (verified 2026-11-23, invariant 4 priva
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -669,6 +670,11 @@ def assert_slot_in_window(slot_at: datetime, window_start: time, window_end: tim
 
 
 def _norm_quote(text: str) -> str:
+    for _ in range(3):  # HTML entities, even double-escaped ("&amp;#x27;" -> "'"), read as the characters they encode
+        plain = html.unescape(text)
+        if plain == text:
+            break
+        text = plain
     text = unicodedata.normalize("NFKC", text).lower()
     text = re.sub(r"[\u2018\u2019\u201c\u201d\"'`*_~]", "", text)
     return re.sub(r"\s+", " ", text).strip()

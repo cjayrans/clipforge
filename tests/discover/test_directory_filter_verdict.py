@@ -173,3 +173,13 @@ def test_only_after_join_unclear_rules_are_deferred() -> None:
     assert "assumed met" in facts.why
     vague = ExtractedRule("Use the official sound", "other", None, unclear=True, why="which sound?")
     assert not judge(vague, ctx).deferred
+
+
+def test_quotes_match_through_html_entities() -> None:
+    """2026-12-08: a page with "Streamer&#x27;s" and a quote with the double-escaped "&amp;#x27;" are the same text."""
+    from clipforge.discover.verdict import quote_found
+
+    page = "Get paid to clip content from Streamer&#x27;s social media platforms!"
+    assert quote_found("Get paid to clip content from Streamer&amp;#x27;s social media platforms!", page)
+    assert quote_found("Get paid to clip content from Streamer's social media platforms!", page)
+    assert not quote_found("Get paid to clip content from Other's platforms", page)
