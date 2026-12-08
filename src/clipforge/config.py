@@ -135,6 +135,11 @@ class AccountFacts(_Strict):
     engagement_rate_pct: float | None = Field(default=None, ge=0, le=100)
     followers: dict[Platform, int] = Field(default_factory=dict)
     as_of: date | None = None
+    socials_connected: bool | None = Field(
+        default=None,
+        description="The posting accounts are connected/verified on the operator's Content Rewards profile (one-time "
+        "account setup that briefs require before paying). None = not known yet.",
+    )
 
 
 class AccountSet(_Strict):

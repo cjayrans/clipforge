@@ -198,7 +198,9 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
                        "make your own"),
     "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
     "show_streamer_face": ("face", "facecam", "webcam", "camera"),
-    "streamer_focus": ("focus", "feature", "contain", "include", "primary", "main subject", "center", "centre"),
+    "streamer_focus": ("focus", "featur", "contain", "include", "primary", "main subject", "center", "centre",
+                       "intro"),
+    "connected_socials": ("connect", "verify", "verif", "link your"),
     "same_niche_audience": ("niche", "audience", "similar content", "same content", "same type"),
 }  # fmt: skip
 STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
@@ -373,6 +375,12 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             if have is None:  # Carson, 2026-12-04: treat as met until real analytics numbers are in config
                 return _rule(r, S, f"assumed met (needs {need:g}%): no analytics number entered yet")
             return _rule(r, S) if have >= need else _rule(r, U, f"needs {need:g}%, the account has {have:g}%")
+        case "connected_socials":
+            if ctx.facts.socials_connected is True:
+                return _rule(r, S, "the posting accounts are connected on Content Rewards (operator, account facts)")
+            if ctx.facts.socials_connected is False:
+                return _rule(r, U, "the posting accounts are not connected on Content Rewards")
+            return _rule(r, Q, "not known yet whether the posting accounts are connected on Content Rewards")
         case "followers_min":
             need = _num(p.get("count"))
             plats = [x.lower() for x in _strs(p.get("platforms"))] or sorted(ours)

@@ -23,7 +23,7 @@ from typing import Literal
 from clipforge.schemas import RuleCategory
 
 Kind = Literal["field", "policy", "fact", "operator", "none"]
-CATALOGUE_VERSION = 5  # 2026-12-08: streamer_focus (field), same_niche_audience (policy); v4 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
+CATALOGUE_VERSION = 6  # 2026-12-08: streamer_focus (field), same_niche_audience (policy), connected_socials (fact); v4 2026-12-04: requirements_doc, creative_quality, show_streamer_face, overlay_image (field),
 # original_clips, no_platform_branding, operator_action (operator); v3: no_ai_editing policy, audience facts assumed met
 
 
@@ -65,6 +65,7 @@ CATALOGUE: tuple[Capability, ...] = (
     Capability("english", "policy", C.OTHER, "Captions or content in English."),
     Capability("audience_tier1_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum share of viewers from tier-1 countries such as US/UK/CA/AU (params.percent)."),
     Capability("engagement_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum engagement rate of the account (params.percent)."),
+    Capability("connected_socials", "fact", C.ACCOUNT_REQUIREMENTS, "Verify your Content Rewards account by connecting your social accounts (TikTok, Instagram, YouTube) before you can be paid: a one-time account setting, not a per-campaign task."),
     Capability("followers_min", "fact", C.ACCOUNT_REQUIREMENTS, "Minimum followers (params.count, params.platforms when given)."),
     Capability("dedicated_account", "none", C.ACCOUNT_REQUIREMENTS, "A themed or dedicated account only for this streamer/campaign/game."),
     Capability("required_sound", "none", C.AUDIO_REQUIREMENTS, "A specific song or sound must be used or added."),

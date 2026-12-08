@@ -231,3 +231,17 @@ def test_focus_niche_and_never_produced_topics_are_supported() -> None:
     rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
     assert [r.verdict.value for r in rules] == ["supported", "supported", "supported"]
     assert campaign_gen.layout_for(rules) == "stacked"
+
+
+def test_connected_socials_is_a_one_time_account_fact() -> None:
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Before you can be paid, you need to verify your account by connecting your socials."
+    raw = [ExtractedRule(page, "account_requirements", "connected_socials", {})]
+
+    def verdict(v: bool | None) -> str:
+        facts = AccountFacts(socials_connected=v)
+        return judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=facts))[0].verdict.value
+
+    assert (verdict(True), verdict(False), verdict(None)) == ("supported", "unsupported", "unclear")
