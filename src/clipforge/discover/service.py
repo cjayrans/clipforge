@@ -215,6 +215,7 @@ def _prior(session: Session, url: str) -> DiscoveredCampaignRow | None:
 
 NOT_PLAYING = "streamer doesn't play"  # reason prefix of a streamer campaign whose channels don't play the game
 MAX_LOGINS = 3  # Twitch channels checked per campaign
+POOL_RANK = 1.0  # where a pool sorts among per-view rates when choosing what to check first
 
 
 class GameCheck:
@@ -345,7 +346,11 @@ def run_discovery(
     game_check = GameCheck(settings, helix, now) if cfg.twitch_game else None
     joins_tried = 0
     excluded = [k.lower() for k in cfg.exclude_title_keywords]
-    ordered = sorted(listings.values(), key=lambda x: (-(x.rate_per_1k or 0.0), -(x.budget_left_usd or 0.0)))
+    # Best paid first (the daily rule-check cap may stop the run); a pool has no rate, so it ranks by its budget.
+    ordered = sorted(
+        listings.values(),
+        key=lambda x: (-(POOL_RANK if x.is_pool else (x.rate_per_1k or 0.0)), -(x.budget_left_usd or 0.0)),
+    )
     for lst in ordered:
         screen = screen_listing(lst, cfg, ours)
         hit = next((k for k in excluded if k in lst.title.lower()), None)
