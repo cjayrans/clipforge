@@ -183,13 +183,14 @@ def _rule(r: ExtractedRule, verdict: RuleVerdict, why: str = "", params: dict[st
 
 
 # A policy or style capability is SUPPORTED without parameters, so its quote must read like it (the model picks the
-# capability; this keeps "use the trending sound" mapped to copy_style from activating a campaign).
+# capability; this keeps "use the trending sound" mapped to copy_style from activating a campaign). `streamer_focus`
+# has no guard: a wrong match only forces the facecam-on-top layout (stricter, never looser).
 POLICY_WORDS: dict[str, tuple[str, ...]] = {
     "never_delete_posts": ("delete", "remove", "stay up", "stay live", "keep", "days", "live for"),
     "no_engagement_bait": ("engagement", "bait", "bot", "fake", "buy", "view farm", "follow for follow"),
     "one_campaign_per_post": ("one campaign", "other campaign", "another campaign", "only once", "repost", "reupload"),
     "max_similar_clips": ("similar", "identical", "same clip", "same moment", "duplicate"),
-    "english": ("english",),
+    "english": ("english", "language", "japanese", "spanish", "french", "german", "foreign"),
     "vertical_hd": ("9:16", "vertical", "hd", "1080", "quality", "watermark", "black bar"),
     "copy_style": ("tone", "style", "caption", "funny", "humor", "humour", "meme", "vibe", "hook", "voice"),
     "creative_quality": ("creative", "viral", "quality", "basic", "low effort", "low-effort", "engaging",
@@ -198,8 +199,6 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
                        "make your own"),
     "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
     "show_streamer_face": ("face", "facecam", "webcam", "camera"),
-    "streamer_focus": ("focus", "featur", "contain", "include", "primary", "main subject", "center", "centre",
-                       "intro"),
     "connected_socials": ("connect", "verify", "verif", "link your"),
     "same_niche_audience": ("niche", "audience", "similar content", "same content", "same type"),
 }  # fmt: skip
