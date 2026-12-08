@@ -124,6 +124,10 @@ def linked_channel_for(rule_text: str, page_text: str) -> list[str]:
     return []
 
 
+# A rule that asks for something ("must use a custom thumbnail", "add Japanese subtitles") is not a ban.
+REQUIRE_WORDS = ("must use", "must add", "must include", "must have", "required", "add a", "use a custom", "upload a")
+
+
 def negative_topic(topic: str, ctx: JudgeContext) -> bool:
     """A banned "negative portrayal / drama / hate farming" topic: covered when the moment profile discovered
     campaigns use has the `negative_portrayal` skip rule (Gemini rejects such moments) - the copy prompt never
@@ -252,6 +256,14 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     decided_in_code = cap is not None and (cap.kind in ("operator", "fact") or cap.id == "requirements_doc")
     if r.unclear and not decided_in_code:
         return _rule(r, Q, r.why or "the model could not read this rule clearly")
+    if cap is None or cap.kind == "none" or cap.id == "banned_topics":
+        # Wording we never produce or always prevent, however the model mapped it (2026-12-08: the same thumbnail
+        # rule came back as banned_topics on one read and as no capability on the next).
+        low = r.text.lower()
+        if any(stem in low for stem in MET_TOPIC_STEMS) and not any(w in low for w in REQUIRE_WORDS):
+            return _rule(r, S, "never produced: no custom thumbnails are uploaded and every caption is English")
+        if negative_topic(low, ctx):
+            return _rule(r, S, "prevented: moments that portray anyone negatively are rejected (skip rule)")
     if cap is None:
         return _rule(r, U, r.why or "no pipeline capability matches this rule")
     if cap.kind == "none":

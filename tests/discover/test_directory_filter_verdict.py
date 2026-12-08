@@ -245,3 +245,16 @@ def test_connected_socials_is_a_one_time_account_fact() -> None:
         return judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=facts))[0].verdict.value
 
     assert (verdict(True), verdict(False), verdict(None)) == ("supported", "unsupported", "supported")
+
+
+def test_never_produced_wording_is_supported_however_it_was_mapped() -> None:
+    from clipforge.config import AccountFacts
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = "Repetitive/Non Content Matching Thumbnails. You must use a custom thumbnail."
+    raw = [
+        ExtractedRule("Repetitive/Non Content Matching Thumbnails", "banned_content", None, {}),
+        ExtractedRule("You must use a custom thumbnail.", "other", None, {}),
+    ]
+    rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
+    assert [r.verdict.value for r in rules] == ["supported", "unsupported"]
