@@ -22,6 +22,7 @@ from clipforge.compliance import quote_on_page
 from clipforge.config import AccountFacts
 from clipforge.discover.capabilities import (
     BY_ID,
+    MET_TOPIC_STEMS,
     NEGATIVE_SKIP_RULE,
     NEGATIVE_TOPIC_STEMS,
     TOPIC_REVIEW_FLAGS,
@@ -197,6 +198,8 @@ POLICY_WORDS: dict[str, tuple[str, ...]] = {
                        "make your own"),
     "no_platform_branding": ("logo", "ui element", "branding", "watermark"),
     "show_streamer_face": ("face", "facecam", "webcam", "camera"),
+    "streamer_focus": ("focus", "feature", "contain", "include", "primary", "main subject", "center", "centre"),
+    "same_niche_audience": ("niche", "audience", "similar content", "same content", "same type"),
 }  # fmt: skip
 STYLE_TRAPS = ("sound", "song", "music", "audio", "overlay", "logo", "voice-over", "voiceover", "account")
 
@@ -307,7 +310,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             return _rule(r, S, params={"text": str(p.get("text") or r.text)[:500]})
         case "creative_quality":
             return _rule(r, S, params={"text": r.text[:500]})
-        case "show_streamer_face":
+        case "show_streamer_face" | "streamer_focus":
             return _rule(r, S)
         case "overlay_image":
             if ctx.overlay_ok is None:
@@ -327,7 +330,10 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             unknown = [
                 t
                 for t in topics
-                if t not in TOPIC_SKIP_RULES and t not in TOPIC_REVIEW_FLAGS and not negative_topic(t, ctx)
+                if t not in TOPIC_SKIP_RULES
+                and t not in TOPIC_REVIEW_FLAGS
+                and not negative_topic(t, ctx)
+                and not any(stem in t for stem in MET_TOPIC_STEMS)
             ]
             if not topics:
                 return _rule(r, Q, "no topics named")
@@ -356,6 +362,7 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
             | "original_clips"
             | "no_platform_branding"
             | "no_ai_editing"
+            | "same_niche_audience"
         ):
             return _rule(r, S)
         case "audience_tier1_min" | "engagement_min":

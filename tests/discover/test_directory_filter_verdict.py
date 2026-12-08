@@ -209,3 +209,25 @@ def test_the_discovery_profile_has_the_negative_portrayal_skip_rule() -> None:
     from clipforge.rank.profile import load_profile
 
     assert "negative_portrayal" in {r.id for r in load_profile("gta6-streamer").skip_rules}
+
+
+def test_focus_niche_and_never_produced_topics_are_supported() -> None:
+    """2026-12-08 (catalogue v5): "must feature the creator as the primary focus" (stacked layout), "audience may not
+    be in a vastly different niche" (one-niche account), and banned thumbnails / non-English captions (never made)."""
+    from clipforge.config import AccountFacts
+    from clipforge.discover import campaign_gen
+    from clipforge.discover.verdict import ExtractedRule, JudgeContext, judge_all
+
+    page = ("Submitted videos must feature the creator as the primary focus of the video. Accounts usual audience may "
+            "not be in a vastly different niche. No Japanese captions, repetitive thumbnails.")  # fmt: skip
+    raw = [
+        ExtractedRule("Submitted videos must feature the creator as the primary focus of the video.", "other",
+                      "streamer_focus", {}),
+        ExtractedRule("Accounts usual audience may not be in a vastly different niche.", "account_requirements",
+                      "same_niche_audience", {}),
+        ExtractedRule("No Japanese captions, repetitive thumbnails.", "banned_content", "banned_topics",
+                      {"topics": ["japanese captions", "repetitive thumbnails"]}),
+    ]  # fmt: skip
+    rules = judge_all(raw, JudgeContext(page_text=page, our_platforms=[], facts=AccountFacts()))
+    assert [r.verdict.value for r in rules] == ["supported", "supported", "supported"]
+    assert campaign_gen.layout_for(rules) == "stacked"

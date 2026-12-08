@@ -5,9 +5,10 @@ writable, for supplied overlay images) next to `<slug>.page.txt`, the text every
 operator confirmation re-checks the campaign from it). Registered ACTIVE only when every rule is supported
 (`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
 
-Rules that change the render: `show_streamer_face` sets `layout: stacked` (facecam on top; a clip without a facecam is
-never rendered another way), `overlay_image` sets `overlay` (found and placed by `discover/assets.py`),
-`creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the Gemini judge read them).
+Rules that change the render: `show_streamer_face` and `streamer_focus` set `layout: stacked` (facecam on top; a
+clip without a facecam is never rendered another way), `overlay_image` sets `overlay` (found and placed by
+`discover/assets.py`), `creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the
+Gemini judge read them).
 A Twitch streamer campaign gets `twitch_game` from `discovery.twitch_game`: only the parts of its streams where that
 category was live are clipped (the account posts one game).
 """
@@ -134,7 +135,8 @@ def build_campaign(
 
 def layout_for(rules: Sequence[CampaignRule]) -> str:
     """`stacked` (facecam on top, never another layout) when a supported rule requires the streamer's face."""
-    return "stacked" if _supported(rules, "show_streamer_face") else "auto"
+    face = _supported(rules, "show_streamer_face") or _supported(rules, "streamer_focus")
+    return "stacked" if face else "auto"
 
 
 def page_text_path(data_dir: Path, slug: str) -> Path:
