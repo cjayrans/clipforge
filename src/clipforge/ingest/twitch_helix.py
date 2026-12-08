@@ -67,6 +67,10 @@ def parse_duration(text: str) -> float | None:
     return float(h * 3600 + mi * 60 + s)
 
 
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
 def _retryable(exc: BaseException) -> bool:
     if isinstance(exc, httpx.TransportError):
         return True
@@ -200,6 +204,19 @@ class HelixClient:
         if not clips:
             return 0.0, 0
         return sum(1 for c in clips if str(c.get("game_id") or "") == game_id) / len(clips), len(clips)
+
+    def search_login(self, name: str) -> str | None:
+        """The channel whose login or display name is exactly `name` (letters and digits only, any case), via Search
+        Channels (https://dev.twitch.tv/docs/api/reference/search, used 2026-12-08: data[].broadcaster_login,
+        display_name). None when no result matches exactly: a near match is never taken."""
+        want = _plain(name)
+        if len(want) < 3:
+            return None
+        for ch in self._get("search/channels", {"query": name[:100], "first": 20}):
+            login = str(ch.get("broadcaster_login") or "").lower()
+            if login and want in (_plain(login), _plain(str(ch.get("display_name") or ""))):
+                return login
+        return None
 
     def live_stream_ids(self, login: str) -> set[str]:
         return {str(s["id"]) for s in self._get("streams", {"user_login": login}) if s.get("id")}

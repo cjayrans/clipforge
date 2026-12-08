@@ -38,6 +38,7 @@ from clipforge.discover.directory import (
     DirectoryClient,
     DirectoryError,
     Listing,
+    name_from_title,
     next_page_url,
     parse_detail,
     parse_directory,
@@ -262,8 +263,15 @@ class GameCheck:
             except Exception as exc:  # noqa: BLE001 - treated as not the niche this time
                 return False, f"not the niche (page not read: {type(exc).__name__})", None
             logins = twitch_logins(detail.page_text + " " + " ".join(detail.links))
+        if not logins and self.helix is not None:  # "Clip X's Twitch streams" with no link: X's exact channel name
+            name = name_from_title(lst.title)
+            try:
+                found = self.helix.search_login(name) if name else None
+            except HelixError as exc:
+                return False, f"not the niche (Twitch search failed: {exc})"[:300], None
+            logins = [found] if found else []
         if not logins:
-            return False, f"{NOT_PLAYING} {game} {self.stamp()}: no Twitch channel linked", None
+            return False, f"{NOT_PLAYING} {game} {self.stamp()}: no Twitch channel linked or named", None
         seen: list[str] = []
         try:
             if self.game_id() is None:

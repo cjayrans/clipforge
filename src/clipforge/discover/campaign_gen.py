@@ -84,6 +84,10 @@ def build_campaign(
     files = [u for r in _supported(rules, "supplied_files") for u in r.params.get("urls", [])]
     notes = [summary.strip()] if summary.strip() else []
     notes.append(f"Read automatically from {lst.url}; {len(rules)} rules, verdicts in `rules`.")
+    if lst.is_pool:
+        size = lst.budget_total_usd or lst.available_usd
+        pool = f"${size:,.0f} " if size else ""
+        notes.append(f"Pool campaign: a {pool}budget split by views when the pool ends (no rate per 1,000 views).")
     if detail.hidden_requirements or detail.hidden_references:
         notes.append(
             f"The public page hides {detail.hidden_requirements} requirement(s) and {detail.hidden_references} file(s) "

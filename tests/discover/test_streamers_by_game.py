@@ -141,3 +141,61 @@ def _ctx(s: Settings, detail: Any) -> Any:
     from clipforge.discover.service import judge_context
 
     return judge_context(s, detail)
+
+
+def test_names_in_titles() -> None:
+    from clipforge.discover.directory import name_from_title
+
+    assert name_from_title("$$2,500 Streamer Q Clipping Campaign") == "Streamer Q"
+    assert name_from_title("Clip Some Name – $1.25 per 1K views") == "Some Name"
+    assert name_from_title("Somename Twitch Clips") == "Somename"
+    assert name_from_title("Brand x Somename | Clips") == "Brand"
+
+
+class SearchHelix(FakeHelix):
+    def __init__(self, shares: dict[str, tuple[float, int]], names: dict[str, str]) -> None:
+        super().__init__(shares)
+        self.names = names
+
+    def search_login(self, name: str) -> str | None:
+        return self.names.get(name)
+
+
+def test_a_streamer_named_but_not_linked_is_found_by_exact_twitch_name(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    s = on(settings)
+    desc = "Clip my Twitch streams. No engagement bait"
+    p = {
+        CLIPPING: _page([card("q", title="Streamer Q Clips", category="Streamer", description=desc)]),
+        url("q"): detail_page("q", description=desc),
+    }
+    helix = SearchHelix({"streamer_q": (0.5, 40)}, {"Streamer Q": "streamer_q"})
+    fake = FakeAnthropic(default=lambda _b: json_text(RULES))
+    report = run_discovery(s, db, directory=FakeDirectory(p), claude=claude(fake, db, s), joiner=None, now=NOW,  # type: ignore[arg-type]
+                           helix=helix, dry_run=True)  # type: ignore[arg-type]  # fmt: skip
+    (q,) = report.items
+    assert "streamer_q plays" in q.note
+    helix.names = {}
+    report = run_discovery(s, db, directory=FakeDirectory(p), claude=claude(fake, db, s), joiner=None, now=NOW,  # type: ignore[arg-type]
+                           helix=helix, dry_run=True)  # type: ignore[arg-type]  # fmt: skip
+    assert "no Twitch channel linked or named" in report.items[0].reasons[0]
+
+
+def test_pools_are_checked_only_when_accepted(settings: Settings) -> None:
+    from clipforge.discover.filter import screen_detail, screen_listing
+    from clipforge.schemas import Platform
+
+    ours = [Platform.TIKTOK, Platform.INSTAGRAM, Platform.YOUTUBE]
+    pool = parse_directory(_page([card("p", type="pool", payoutSortRaw=0, budgetTotalRaw=None, budgetSpentRaw=None,
+                                       availableBudgetRaw=7500.0)]))[0]  # fmt: skip
+    assert pool.is_pool
+    assert pool.budget_left_usd == 7500.0
+    cfg = settings.app.discovery
+    off = cfg.model_copy(update={"accept_pools": False})
+    assert any("pool campaign" in r for r in screen_listing(pool, off, ours).reasons)
+    on_ = cfg.model_copy(update={"accept_pools": True})
+    assert screen_listing(pool, on_, ours).ok
+    detail = parse_detail(detail_page("p", description="x", payouts=[("tiktok", 0, 0, 0)]), pool)
+    assert screen_detail(detail, on_, ours, "stream_clipping").ok
+    assert not screen_detail(detail, off, ours, "stream_clipping").ok

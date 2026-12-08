@@ -29,14 +29,15 @@ def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platfo
     reasons: list[str] = []
     if not niche_match(listing, cfg.niche_keywords):
         reasons.append(NOT_NICHE)
-    if listing.kind not in ("cpm", ""):
+    pool = listing.is_pool and cfg.accept_pools  # split by views: no rate to compare (2026-12-08)
+    if listing.kind not in ("cpm", "") and not pool:
         reasons.append(f"{listing.kind} campaign (only per-view campaigns)")
     if listing.requires_application:
         reasons.append("requires an application")
     shared = [p for p in listing.platforms if p in {o.value for o in ours}]
     if not shared:
         reasons.append("none of our platforms")
-    if listing.rate_per_1k is not None and listing.rate_per_1k < cfg.min_rate_per_1k:
+    if not pool and listing.rate_per_1k is not None and listing.rate_per_1k < cfg.min_rate_per_1k:
         reasons.append(f"rate ${listing.rate_per_1k:.2f}/1K < ${cfg.min_rate_per_1k:.2f}")
     left = listing.budget_left_usd
     if left is None or left < cfg.min_budget_left_usd:
@@ -52,7 +53,9 @@ def screen_detail(detail: Detail, cfg: DiscoveryConfig, ours: Sequence[Platform]
     if kind != "stream_clipping":
         reasons.append(f"a {kind.replace('_', ' ')} campaign, not stream clipping")
     best = best_rate(detail, ours)
-    if best is None or best < cfg.min_rate_per_1k:
+    if detail.listing.is_pool and cfg.accept_pools:
+        pass  # a pool has no rate; its budget was screened on the card
+    elif best is None or best < cfg.min_rate_per_1k:
         reasons.append(f"best rate on our platforms ${best or 0:.2f}/1K < ${cfg.min_rate_per_1k:.2f}")
     return Screen(not reasons, reasons)
 

@@ -176,6 +176,10 @@ class DiscoveryConfig(_Strict):
         description="Directory categories whose campaigns get the Twitch category check.",
     )
     max_pages: int = Field(default=10, ge=1, le=30, description="Pages followed per directory URL (100 cards each).")
+    accept_pools: bool = Field(
+        default=False,
+        description="Also check pool campaigns (a fixed budget split by views when the pool ends; no rate per 1K).",
+    )
     game_check_hours: int = Field(
         default=24, ge=1, le=168, description="A streamer found not playing the game is checked again after this."
     )
