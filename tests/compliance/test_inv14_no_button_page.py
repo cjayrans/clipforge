@@ -106,6 +106,9 @@ HALTING: dict[str, ScreenMaker] = {
     "empty main": _signed_in("   "),
     "error page": _signed_in("Something went wrong. Please try again."),
     "page could not be found": _signed_in("This page could not be found."),
+    "still loading": lambda url: Screen(  # 2026-12-09: the page never finished loading its status and button
+        url, elements={"text=Earnings": "", "main": "Campaign\nChecking status...", SEL.loading_markers[0]: ""}
+    ),
     "moved to another page": lambda url: Screen(
         "https://contentrewards.com/c/discover", elements={"text=Earnings": "", "main": "Discover campaigns"}
     ),

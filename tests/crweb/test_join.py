@@ -282,3 +282,46 @@ def test_out_of_credit_after_joining_defers_instead_of_failing_for_good(
     assert join_campaign(on, db, detail, [], ext, browser=br, claude=claude, now=NOW) == "deferred"
     with session_scope(db) as s:
         assert s.scalars(select(CampaignRow)).all() == []
+
+
+class _SlowPage(FakePage):
+    """Shows the loading state (2026-12-09 screenshot: "Checking status...", a Loading button) for a few seconds,
+    then the rendered campaign page."""
+
+    def __init__(self, screens: dict[str, Screen], ready_after: int) -> None:
+        super().__init__(screens)
+        self.waits = 0
+        self.ready_after = ready_after
+
+    def wait_for_timeout(self, timeout: float) -> None:
+        self.waits += 1
+        if self.waits == self.ready_after and self.screen is self.screens[CAMP]:
+            self.screen = self.screens["ready"]
+
+
+@pytest.mark.parametrize("ready_after", [3, 60, 100])  # 1.5 s, 30 s, 50 s: past the plain 20 s wait
+def test_a_campaign_page_still_loading_is_waited_for_then_joined(
+    on: Settings, db: sessionmaker[Session], ready_after: int
+) -> None:
+    """2026-12-09 incident: the join read the page before its Join button rendered and halted all automation."""
+    from clipforge.crweb.browser import halted
+
+    loading = SEL.loading_markers[0]
+    screens = {
+        CAMP: Screen(CAMP, elements={"text=Earnings": "", "main": "Checking status...", loading: ""}),
+        "ready": Screen(
+            CAMP, elements={"text=Join Campaign": "", "text=Earnings": ""}, clicks={"text=Join Campaign": "joined"}
+        ),  # fmt: skip
+        "joined": JOINED["joined"],
+    }
+    page = _SlowPage(screens, ready_after)
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=SEL, sleep=lambda _s: None)
+    fake = FakeAnthropic(default=lambda _body: json_text(GOOD_RULES))
+    claude = ClaudeClient("sk-test", ledger=db, app=on.app, http_client=fake.http_client(), backoff_s=0)
+    lst = parse_directory(directory(card("a")))[0]
+    detail = parse_detail(detail_page("a", description=GOOD), lst)
+    ext = Extraction(kind="stream_clipping", channels=["streamer_a"], summary="")
+    assert join_campaign(on, db, detail, [], ext, browser=br, claude=claude, now=NOW) == "joined"
+    assert ("click", "text=Join Campaign") in page.actions
+    with session_scope(db) as s:
+        assert halted(s) is None

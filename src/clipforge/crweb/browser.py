@@ -127,6 +127,12 @@ class Selectors:
     # "I've read the requirements" checkbox of the submit form. Empty = no such step.
     join_confirm: str = ""
     submit_accept: str = ""
+    # Shown while the campaign page is still loading its status and action button (seen 2026-12-09: a "Checking
+    # status..." chip and a "Loading" button where Join Campaign appears). A page showing one is never read as a
+    # campaign without buttons.
+    loading_markers: list[str] = field(
+        default_factory=lambda: ["text=Checking status >> visible=true", "text=/^Loading$/ >> visible=true"]
+    )
 
     @classmethod
     def load(cls, path: Path) -> Selectors:
@@ -317,6 +323,8 @@ class CRSession:
             raise StopAutomation("unexpected_page", "no Join or Submit button, and no signed-in markers are configured")
         if not logged_in(self.page, self.sel):
             raise StopAutomation("login_prompt", "the campaign page is not signed in")
+        if self.loading():  # never a closed campaign: the page did not finish loading
+            raise StopAutomation("unexpected_page", "the campaign page was still loading after a minute")
         here = urlsplit(self.page.url or "").path.rstrip("/")
         if self.expected_path is None or here != self.expected_path.rstrip("/"):
             moved = f"no Join or Submit button, and the page moved to {here or 'blank'}"
@@ -370,15 +378,30 @@ class CRSession:
         check_page(self.page, self.sel)
         raise StopAutomation("unexpected_page", f"{what} not found ({' | '.join(wanted)})")
 
-    def first_present(self, selectors: list[str], *, seconds: float = 20.0) -> str | None:
+    def loading(self) -> bool:
+        return any(self.present(m) for m in self.sel.loading_markers)
+
+    def first_present(
+        self, selectors: list[str], *, seconds: float = 20.0, loading_grace_s: float = 40.0
+    ) -> str | None:
         """Wait (page time, no extra pause) until one of `selectors` is on the page; returns it, or None when none
-        showed up. The page is still checked (invariant 14) either way."""
+        showed up. While the page still shows a loading marker the wait goes on up to `loading_grace_s` more
+        (2026-12-09: the page was read before its Join button had rendered). The page is checked (invariant 14)
+        either way."""
         wanted = [x for x in selectors if x]
-        for _ in range(max(1, int(seconds * 2))):
-            for selector in wanted:
+        ticks = max(1, int(seconds * 2))
+        extra = int(loading_grace_s * 2)
+        i = 0
+        while True:
+            for selector in wanted:  # checked once more after every wait, the last one included
                 if self.present(selector):
                     return selector
+            if i >= ticks and not (extra > 0 and self.loading()):
+                break
             self.page.wait_for_timeout(500)
+            if i >= ticks:
+                extra -= 1
+            i += 1
         check_page(self.page, self.sel)
         return None
 

@@ -27,6 +27,10 @@ join_button: 'role=button[name="Join Campaign"]'
 join_confirm: 'role=dialog >> role=button[name=/join/i]'
 joined_marker: 'role=button[name="Submit clip"]'
 brief_container: "main"                 # the full brief (requirements, files) after joining
+# Shown while a campaign page is still loading (incident 2026-12-09: a "Checking status..." chip and a "Loading" button
+# where Join Campaign appears; the join read the page before it finished and halted everything). The browser waits up
+# to a minute while one shows, and never reads a loading page as a campaign without buttons.
+loading_markers: ["text=Checking status >> visible=true", "text=/^Loading$/ >> visible=true"]
 
 # Submitting a post URL from the campaign page.
 submit_open: 'main >> role=button[name="Submit clip"]'
