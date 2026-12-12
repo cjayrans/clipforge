@@ -112,6 +112,7 @@ discovery:                     # read of the public Content Rewards discover dir
   accept_pools: true           # pools (a fixed budget split by views) are checked too (2026-12-08)
   niche_keywords: [gta 6, gta vi, gtavi, gta6, grand theft auto]
   exclude_title_keywords: [sound campaign, audio campaign, music campaign, logo campaign, "[logo", edits |]
+  gambling_keywords: [1win, 1xbet, bet365, betway, roobet, rollbit, stake.com, gamdom, duelbits, bc.game]  # sponsors (CAMPAIGNS.md rule 9)
   min_rate_per_1k: 0.75
   min_budget_left_usd: 500     # dollars left, not percent (Carson 2026-12-06)
   rules_cap_usd_per_day: 2.0   # rule checks (Sonnet): no count limit, this spend cap per day (2026-12-06)

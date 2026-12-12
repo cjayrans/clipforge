@@ -57,6 +57,7 @@ def extraction(
             "count",
             "percent",
             "text",
+            "game",
         )
     )
     return {
@@ -501,3 +502,41 @@ def test_out_of_credit_stops_discovery_with_one_alert_and_no_job_failure(
     with session_scope(db) as s:
         kinds = [e.to_state for e in s.scalars(select(EventRow).where(EventRow.entity == "alert"))]
         assert kinds == ["anthropic_no_credit"]
+
+
+def test_another_game_or_kick_footage_is_skipped_and_never_joined(
+    settings: Settings, db: sessionmaker[Session]
+) -> None:
+    """2026-12-12: a Fortnite co-stream campaign (its streamers also play GTA 6) reached the joiner, and a campaign
+    whose footage is live on Kick was queued to join because the model marked that rule unclear (after joining)."""
+    app = settings.app.model_copy(update={"crweb": settings.app.crweb.model_copy(update={"enabled": True})})
+    on = Settings(app, settings.secrets, settings.env)
+    fortnite = "Content must be sourced from Streamer A or Streamer B's new Fortnite Chapter co-stream on Dec 7th."
+    kick = "We're following Streamer C's first GTA VI playthrough live on Kick."
+    pages = {
+        "https://contentrewards.com/c/discover/gtavi": directory(card("x"), card("y")),
+        url("x"): detail_page("x", description=fortnite),
+        url("y"): detail_page("y", description=kick),
+    }
+    answers = {
+        "Fortnite": extraction([{"text": fortnite, "category": "footage_source", "capability": "twitch_vods",
+                                 "params": {"channels": ["streamer_a"], "game": "Fortnite"}}]),
+        "Kick": extraction([{"text": kick, "category": "footage_source", "capability": "other_platform_footage",
+                             "unclear": True, "after_join": True, "why": "details hidden until joining"}]),
+    }  # fmt: skip
+
+    def answer(body: dict[str, Any]) -> Any:
+        page = body["messages"][0]["content"]
+        return json_text(answers["Fortnite" if "Fortnite" in page else "Kick"])
+
+    joined: list[str] = []
+    fake = FakeAnthropic(default=answer)
+    report = run_discovery(on, db, directory=FakeDirectory(pages), claude=claude(fake, db, on),  # type: ignore[arg-type]
+                           joiner=lambda d, r, e: joined.append(d.listing.url) or "joined", now=NOW,
+                           sleep=lambda _s: None)  # fmt: skip
+    assert joined == []
+    by = {c.listing.campaign_id: c for c in report.items}
+    assert by["x"].decision == "skipped"
+    assert any("must show Fortnite" in x or "one dated stream" in x for x in by["x"].reasons)  # either rule blocks
+    assert by["y"].decision == "skipped"
+    assert any("never download from" in reason for reason in by["y"].reasons)

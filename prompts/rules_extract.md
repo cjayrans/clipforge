@@ -1,8 +1,8 @@
 ---
 name: rules_extract
-version: "4"
+version: "5"
 model_role: rules
-notes: "finder-v3. Sonnet reads a Content Rewards campaign page (before joining: the public page; after joining: the full brief) and lists every rule, each mapped to a pipeline capability. Structured output (output_config.format). The verdict is decided in code (discover/verdict.py), never by the model. Variables $catalogue, $categories, $page. v4 (2026-12-04): linked documents are part of the page; quality bars, face, overlay images, doc pointers and one-time owner actions have capabilities."
+notes: "finder-v3. Sonnet reads a Content Rewards campaign page (before joining: the public page; after joining: the full brief) and lists every rule, each mapped to a pipeline capability. Structured output (output_config.format). The verdict is decided in code (discover/verdict.py), never by the model. Variables $catalogue, $categories, $page. v4 (2026-12-04): linked documents are part of the page; quality bars, face, overlay images, doc pointers and one-time owner actions have capabilities. v5 (2026-12-12): params.game on footage rules; footage only on YouTube/Kick is other_platform_footage even when details are hidden."
 ---
 
 ## system
@@ -39,7 +39,11 @@ automated clipping pipeline can follow each one. Be complete and literal:
     Creator") map to `operator_action`; "no AI clipping tools" maps to `no_ai_editing`;
   - footage rules that allow several sources ("clip his Twitch streams and YouTube videos", "IRL from YouTube,
     gaming from Twitch") map to `twitch_vods` with the Twitch login (from a twitch.tv/<login> link if shown): we use
-    the Twitch part only. A rule that allows ONLY YouTube/Kick footage maps to `other_platform_footage`;
+    the Twitch part only. A rule that allows ONLY YouTube/Kick footage maps to `other_platform_footage`, even when
+    other details are hidden until joining (it is clear, not unclear);
+  - on footage rules (`twitch_vods`, `supplied_files`) set params.game to the game the clips must show when the rule
+    or the page names one ("clip their Fortnite co-stream" -> "Fortnite"; "his GTA 6 playthrough" -> "GTA 6"); null
+    when no game is named;
   - a start date for footage ("from 10/20/26 to campaign end") maps to `recency_days` with params.text = that date
     as YYYY-MM-DD (code limits footage to the last 7 days and never before that date); "only new streams from here
     on" without a date maps to `recency_days` with params.days 7.

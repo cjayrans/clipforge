@@ -49,7 +49,7 @@ def schema() -> dict[str, Any]:
         {
             "texts": _strs(), "platforms": _strs(), "channels": _strs(), "urls": _strs(), "topics": _strs(),
             "days": _n(), "min_s": _n(), "max_s": _n(), "minutes": _n(), "count": _n(), "percent": _n(),
-            "text": nullable({"type": "string"}),
+            "text": nullable({"type": "string"}), "game": nullable({"type": "string"}),
         }
     )  # fmt: skip
     rule = strict_object(

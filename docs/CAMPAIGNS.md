@@ -41,7 +41,15 @@ you may download, or the rules explicitly permit it, otherwise skip the campaign
 6. Your viewers are paid (check unpaid countries and the no-country-data rule).
 7. The launch or event is still fresh.
 8. Approval rate is 40% or higher where shown; no "Submissions on hold"; AI-assisted editing is allowed.
-9. Not gambling-sponsored, political or regulated.
+9. Not gambling-sponsored, political or regulated. Discovery enforces the gambling part in code (generic gambling
+   words plus `discovery.gambling_keywords` sponsor names, on the card and the page) before any rule check.
+10. The footage is the niche game from the streamer's ongoing streams (2026-12-12, after a Fortnite co-stream campaign
+    and a Kick-only campaign were queued to join and an active campaign wanted one past stream). Each of these is an
+    unsupported rule, decided in code (`discover/verdict.py`), never deferred to after joining:
+    - a footage rule naming another game (`params.game`, compared with `discovery.twitch_game` / `niche_keywords`);
+    - footage only from one dated stream ("streams on November 29th"): the pipeline clips new streams and cannot pick
+      one past VOD; a start date ("from 10/20 to campaign end") is still a recency window;
+    - footage only on YouTube, Kick or socials, even when the model marks it unclear.
 
 `cf campaign check <id>` applies the thresholds in `config/clipforge.yaml` (`campaign_filter`).
 

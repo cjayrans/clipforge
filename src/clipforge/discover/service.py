@@ -186,6 +186,7 @@ def judge_context(
         submit_minutes=app.submission_window_minutes,
         posts_per_evening=per_evening,
         skip_rules=skips,
+        niche_games=tuple(n for n in (app.discovery.twitch_game or "", *app.discovery.niche_keywords) if n),
     )
 
 

@@ -46,6 +46,23 @@ TWITCH_NOT_LOGINS = {
 OPERATOR_WHY = "needs your one-time confirmation: "
 OVERLAY_LATER = "the image is fetched and placed after joining"
 OTHER_HOSTS = ("youtube.com", "youtu.be", "kick.com", "tiktok.com", "instagram.com", "x.com", "twitter.com")
+# A footage rule that names a platform we never download from (CLAUDE.md: never YouTube or Kick, even if registered).
+OTHER_PLATFORM_RE = re.compile(
+    r"kick\.com|\b(?:on|from|via|at) kick\b|\bkick (?:stream|vod|live|channel|broadcast)|"
+    r"\b(?:on|from|via) youtube\b|youtube\.com|youtu\.be|\byoutube (?:video|vod|stream|live|channel)",
+    re.I,
+)
+NEVER_DOWNLOADED = "footage on a platform we never download from (YouTube, Kick, socials)"
+# Footage from one dated stream ("streams on November 29th", "co-stream on Dec 7th", "the stream on 12/07"). The
+# pipeline clips the streamer's new streams; it cannot pick one past stream (2026-12-12). "from <date>" is a recency
+# start date (recency_days), not this.
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+ONE_STREAM_DATE_RE = re.compile(
+    rf"\bstreams?\s+(?:on|of)\s+(?:the\s+)?(?:{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?"
+    rf"{_MONTH}|\d{{1,2}}[/.]\d{{1,2}}(?:[/.]\d{{2,4}})?)\b",
+    re.I,
+)
+ONE_STREAM = "footage only from one dated stream: the pipeline clips new streams, it cannot pick one past stream"
 
 
 @dataclass(frozen=True)
@@ -76,6 +93,7 @@ class JudgeContext:
     overlay_problem: str = ""
     today: date = field(default_factory=lambda: datetime.now(UTC).date())
     skip_rules: frozenset[str] = frozenset()  # skip rule ids of the moment profile discovered campaigns use
+    niche_games: tuple[str, ...] = ()  # names of the niche game (discovery.twitch_game + niche_keywords)
 
 
 def rule_key(text: str) -> str:
@@ -239,6 +257,57 @@ AFTER_JOIN_RE = re.compile(
 NEVER_DEFERRED = ("not on the campaign page", "does not read like")
 
 
+def footage_elsewhere(r: ExtractedRule) -> bool:
+    """A footage rule whose only source is YouTube, Kick or socials: the model's `other_platform_footage`, or a
+    footage-source quote that names such a platform and not Twitch (2026-12-12: "live on Kick" came back unclear,
+    was deferred to after joining, and the campaign was queued to join)."""
+    if r.capability == "other_platform_footage":
+        return True
+    if r.category != RuleCategory.FOOTAGE_SOURCE.value and r.capability not in ("twitch_vods", "supplied_files"):
+        return False
+    return bool(OTHER_PLATFORM_RE.search(r.text)) and "twitch" not in r.text.lower()
+
+
+ROMAN = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
+
+
+def one_dated_stream(r: ExtractedRule) -> bool:
+    """A footage rule limited to the stream(s) of one date, however the model mapped it (footage or recency)."""
+    footage = r.category in (RuleCategory.FOOTAGE_SOURCE.value, RuleCategory.RECENCY_WINDOW.value) or r.capability in (
+        "twitch_vods", "supplied_files", "recency_days",
+    )  # fmt: skip
+    return footage and bool(ONE_STREAM_DATE_RE.search(r.text))
+
+
+def _norm_game(text: str) -> str:
+    """Lower case, roman numeral words as digits, no spaces or punctuation: "Grand Theft Auto VI" -> grandtheftauto6."""
+    return "".join(ROMAN.get(t, t) for t in re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _same_game(game: str, name: str) -> bool:
+    """`game` is the niche game `name`: equal, a shorter form of it ("GTA"), or it plus a suffix that is not another
+    version number ("GTA 6 Online" yes, "Grand Theft Auto V" no for the keyword "grand theft auto")."""
+    g, n = _norm_game(game), _norm_game(name)
+    if not g or not n:
+        return False
+    if g == n or (len(g) >= 3 and g in n):
+        return True
+    i = g.find(n)
+    return i >= 0 and not re.match(r"\d", g[i + len(n) :])
+
+
+def other_game(value: object, ctx: JudgeContext) -> str | None:
+    """Why the footage rule is unsupported when it names a game other than the niche game, else None. A campaign
+    that clips a named streamer may still want another game (2026-12-12: a Fortnite co-stream campaign of streamers
+    who also play GTA 6 was joined for the GTA 6 niche; our accounts post the niche game only)."""
+    game = value.strip() if isinstance(value, str) else ""
+    if not game or not ctx.niche_games:
+        return None
+    if any(_same_game(game, name) for name in ctx.niche_games):
+        return None
+    return f"the footage must show {game}, not the niche game ({ctx.niche_games[0]})"
+
+
 def deferrable(r: ExtractedRule, rule: CampaignRule) -> bool:
     """An UNCLEAR rule whose only problem is that its details show after joining. Unsupported rules, invented quotes,
     quotes that do not fit their capability and missing account facts are never deferred."""
@@ -262,6 +331,10 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
     if not quote_found(r.text, ctx.page_text):
         return _rule(r, Q, "the quoted rule is not on the campaign page (model paraphrased or invented it)")
     cap = BY_ID.get(r.capability or "")
+    if footage_elsewhere(r):  # before the model's `unclear` flag: never deferred to after joining (2026-12-12)
+        return _rule(r, U, NEVER_DOWNLOADED)
+    if one_dated_stream(r):
+        return _rule(r, U, ONE_STREAM)
     decided_in_code = cap is not None and (cap.kind in ("operator", "fact") or cap.id == "requirements_doc")
     if r.unclear and not decided_in_code:
         return _rule(r, Q, r.why or "the model could not read this rule clearly")
@@ -296,6 +369,9 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, Q, "no platforms named")
             return _rule(r, S, params={"platforms": both}) if both else _rule(r, U, "none of the platforms we post to")
         case "twitch_vods":
+            game = other_game(p.get("game"), ctx)
+            if game is not None:
+                return _rule(r, U, game)
             channels = [c.lower().lstrip("@") for c in _strs(p.get("channels"))]
             if not channels:  # the page links the channel (twitch.tv/<login>) without naming the login in the rule
                 channels = linked_channel_for(r.text, ctx.page_text)
@@ -304,9 +380,12 @@ def _judge(r: ExtractedRule, ctx: JudgeContext) -> CampaignRule:
                 return _rule(r, Q, "no valid Twitch channel login named" + (f" ({', '.join(bad)})" if bad else ""))
             return _rule(r, S, params={"channels": channels})
         case "supplied_files":
+            game = other_game(p.get("game"), ctx)
+            if game is not None:
+                return _rule(r, U, game)
             urls = _strs(p.get("urls"))
             if any(h in u.lower() for u in urls for h in OTHER_HOSTS):
-                return _rule(r, U, "footage on a platform we never download from (YouTube, Kick, socials)")
+                return _rule(r, U, NEVER_DOWNLOADED)
             return _rule(r, S, params={"urls": urls})
         case "recency_days":
             since = _date(p.get("text"))

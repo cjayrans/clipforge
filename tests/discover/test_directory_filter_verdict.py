@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from clipforge.config import AccountFacts, DiscoveryConfig
@@ -271,3 +273,90 @@ def test_a_shortened_doc_link_counts_as_read_when_the_full_one_was() -> None:
     assert _doc_was_read(short, read)
     assert _doc_was_read(full, read)
     assert not _doc_was_read("https://docs.google.com/document/d/zzzzzzzzzzzz/edit", read)
+
+
+NICHE = ("Grand Theft Auto VI", "gta 6", "gta vi", "gtavi", "gta6", "grand theft auto")
+GAME_PAGE = (
+    "Content must be sourced from Streamer A or Streamer B's new Fortnite Chapter co-stream on Dec 7th. "
+    "Clip his GTA 6 playthrough on twitch.tv/streamer_a. We're following Streamer C's first GTA VI playthrough live "
+    "on Kick. Clip his streams from youtube.com/@streamer_c. Clip the streams on Twitch and YouTube."
+)
+GAME_CTX = JudgeContext(page_text=GAME_PAGE, our_platforms=OURS, facts=AccountFacts(), niche_games=NICHE)
+
+
+@pytest.mark.parametrize(
+    ("r", "verdict"),
+    [
+        # 2026-12-12: a Fortnite co-stream campaign of streamers who also play GTA 6 was queued to join
+        (rule("Content must be sourced from Streamer A or Streamer B's new Fortnite Chapter co-stream on Dec 7th.",
+              "twitch_vods", "footage_source", channels=["streamer_a"], game="Fortnite"), RuleVerdict.UNSUPPORTED),
+        (rule("Clip his GTA 6 playthrough on twitch.tv/streamer_a.", "twitch_vods", "footage_source",
+              channels=["streamer_a"], game="GTA 6"), RuleVerdict.SUPPORTED),
+        (rule("Clip his GTA 6 playthrough on twitch.tv/streamer_a.", "twitch_vods", "footage_source",
+              channels=["streamer_a"], game="Grand Theft Auto V"), RuleVerdict.UNSUPPORTED),
+        (rule("Clip his GTA 6 playthrough on twitch.tv/streamer_a.", "twitch_vods", "footage_source",
+              channels=["streamer_a"]), RuleVerdict.SUPPORTED),  # no game named: as before
+        # 2026-12-12: "live on Kick" came back unclear (details after joining) and the campaign was queued to join
+        (replace(rule("We're following Streamer C's first GTA VI playthrough live on Kick.", "other_platform_footage",
+                      "footage_source"), unclear=True, after_join=True), RuleVerdict.UNSUPPORTED),
+        (replace(rule("We're following Streamer C's first GTA VI playthrough live on Kick.", None, "footage_source"),
+                 unclear=True, after_join=True), RuleVerdict.UNSUPPORTED),
+        (rule("Clip his streams from youtube.com/@streamer_c.", "twitch_vods", "footage_source",
+              channels=["streamer_c"]), RuleVerdict.UNSUPPORTED),
+        (rule("Clip the streams on Twitch and YouTube.", "twitch_vods", "footage_source", channels=["streamer_c"]),
+         RuleVerdict.SUPPORTED),  # Twitch named too: we use the Twitch part
+    ],
+)  # fmt: skip
+def test_footage_of_another_game_or_platform_is_never_supported(r: ExtractedRule, verdict: RuleVerdict) -> None:
+    out = judge(r, GAME_CTX)
+    assert out.verdict is verdict, out.why
+    assert not (verdict is RuleVerdict.UNSUPPORTED and out.deferred)  # blocks before joining, never after
+
+
+@pytest.mark.parametrize(
+    ("over", "blocked"),
+    [
+        ({"title": "Streamer C × GTA VI × 1WIN"}, True),  # sponsor from config
+        ({"description": "Clip his GTA 6 streams. Sponsored by an online casino."}, True),
+        ({"description": "Clip his GTA 6 sports betting streams."}, True),
+        ({"description": "Clip his GTA 6 casino heist streams."}, False),  # a GTA mission, not a sponsor
+        ({"title": "Streamer C GTA 6 1winning moments"}, False),  # whole words only
+    ],
+)
+def test_gambling_sponsored_campaigns_are_screened_out(over: dict[str, object], blocked: bool) -> None:
+    """docs/CAMPAIGNS.md screening rule 9: never gambling-sponsored (2026-12-12: a 1WIN campaign was queued)."""
+    cfg = CFG.model_copy(update={"gambling_keywords": ["1win"]})
+    lst = parse_directory(directory(card("a", **over)))[0]
+    reasons = screen_listing(lst, cfg, OURS).reasons
+    assert any("gambling" in x for x in reasons) is blocked, reasons
+    detail = parse_detail(detail_page("a", description=str(over.get("description", PAGE))), lst)
+    assert any("gambling" in x for x in screen_detail(detail, cfg, OURS, "stream_clipping").reasons) is blocked
+
+
+DATED_PAGE = (
+    "Content must be sourced from Streamer A or Streamer B's streams on November 29th. "
+    "Only footage from 10/20/26 to campaign end. Content must only be sourced from twitch.tv/streamer_a."
+)
+DATED_CTX = JudgeContext(page_text=DATED_PAGE, our_platforms=OURS, facts=AccountFacts(), niche_games=NICHE)
+
+
+@pytest.mark.parametrize(
+    ("r", "verdict"),
+    [
+        # 2026-12-12: an active campaign wanted only one past stream; the pipeline clipped later streams for it
+        (rule("Content must be sourced from Streamer A or Streamer B's streams on November 29th.", "twitch_vods",
+              "footage_source", channels=["streamer_a"]), RuleVerdict.UNSUPPORTED),
+        (ExtractedRule("Content must be sourced from Streamer A or Streamer B's streams on November 29th.",
+                       "recency_window", "recency_days", {"text": "2026-11-29"}), RuleVerdict.UNSUPPORTED),
+        (replace(rule("Content must be sourced from Streamer A or Streamer B's streams on November 29th.",
+                      "twitch_vods", "footage_source"), unclear=True, after_join=True), RuleVerdict.UNSUPPORTED),
+        (ExtractedRule("Only footage from 10/20/26 to campaign end", "recency_window", "recency_days",
+                       {"text": "2026-10-20"}), RuleVerdict.SUPPORTED),  # a start date, not one stream
+        (rule("Content must only be sourced from twitch.tv/streamer_a.", "twitch_vods", "footage_source",
+              channels=["streamer_a"]), RuleVerdict.SUPPORTED),
+    ],
+)  # fmt: skip
+def test_footage_from_one_dated_stream_is_not_supported(r: ExtractedRule, verdict: RuleVerdict) -> None:
+    out = judge(r, DATED_CTX)
+    assert out.verdict is verdict, out.why
+    assert not (verdict is RuleVerdict.UNSUPPORTED and out.deferred)

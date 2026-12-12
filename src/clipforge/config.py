@@ -158,6 +158,11 @@ class DiscoveryConfig(_Strict):
     exclude_title_keywords: list[str] = Field(
         default_factory=list, description="Campaign types we never clip, by title (sound, music, logo campaigns)."
     )
+    gambling_keywords: list[str] = Field(
+        default_factory=list,
+        description="Gambling sponsors (brand names, lower case) on top of the generic gambling words in code: a "
+        "campaign naming one is never checked or joined (docs/CAMPAIGNS.md screening rule 9).",
+    )
     min_rate_per_1k: float = Field(default=0.75, ge=0)
     min_budget_left_usd: float = Field(default=500.0, ge=0, description="Dollars left (Carson 2026-12-06: $500).")
     rules_cap_usd_per_day: float = Field(

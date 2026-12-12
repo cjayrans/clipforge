@@ -3,6 +3,7 @@ platform we post to, enough budget left, and no application step."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -18,6 +19,21 @@ class Screen:
 
 
 NOT_NICHE = "not the niche"
+# Screening rule 9 (docs/CAMPAIGNS.md): never a gambling-sponsored campaign. Generic words only; brand names come from
+# config (discovery.gambling_keywords). Not "casino" alone: GTA has casino heists.
+GAMBLING_WORDS = (
+    "gambling", "sportsbook", "bookmaker", "sports betting", "betting site", "betting app", "betting platform",
+    "betting brand", "online casino", "crypto casino", "casino bonus", "casino promo", "casino sponsor",
+)  # fmt: skip
+
+
+def gambling_hit(text: str, cfg: DiscoveryConfig) -> str | None:
+    """The gambling word or sponsor the text names, else None (whole words, case ignored)."""
+    low = text.lower()
+    for word in (*GAMBLING_WORDS, *(k.lower() for k in cfg.gambling_keywords)):
+        if word and re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", low):
+            return word
+    return None
 
 
 def niche_match(listing: Listing, keywords: Sequence[str]) -> bool:
@@ -29,6 +45,9 @@ def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platfo
     reasons: list[str] = []
     if not niche_match(listing, cfg.niche_keywords):
         reasons.append(NOT_NICHE)
+    hit = gambling_hit(f"{listing.title} {listing.org} {listing.description}", cfg)
+    if hit is not None:
+        reasons.append(f"gambling-sponsored ({hit!r})")
     pool = listing.is_pool and cfg.accept_pools  # split by views: no rate to compare (2026-12-08)
     if listing.kind not in ("cpm", "") and not pool:
         reasons.append(f"{listing.kind} campaign (only per-view campaigns)")
@@ -48,6 +67,9 @@ def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platfo
 def screen_detail(detail: Detail, cfg: DiscoveryConfig, ours: Sequence[Platform], kind: str) -> Screen:
     """After reading the page: accepting clips, stream clipping, and the best rate on our platforms."""
     reasons: list[str] = []
+    hit = gambling_hit(detail.page_text, cfg)
+    if hit is not None:
+        reasons.append(f"gambling-sponsored ({hit!r})")
     if not detail.accepting:
         reasons.append(f"not accepting clips (status {detail.status or 'unknown'})")
     if kind != "stream_clipping":
