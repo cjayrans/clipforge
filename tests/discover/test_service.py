@@ -448,3 +448,56 @@ def test_an_unsupported_rule_still_blocks_even_with_deferred_ones(
     assert c.deferred == []
     with session_scope(db) as s:
         assert {r.stage for r in s.scalars(select(RuleGapRow))} == {"pre_join"}
+
+
+def _b_page(visible: str, description: str = BAD, rate: int = 100) -> str:
+    payouts = [("tiktok", rate, 100, 10000), ("instagram", 100, 100, 10000), ("youtube", 50, 100, 10000)]
+    return detail_page("b", description=description, visible=visible, payouts=payouts)
+
+
+def test_rules_hash_ignores_live_counters_but_not_rules_or_rates() -> None:
+    """2026-12-12: live counters on the page (paid, creators, views) changed every run, so every campaign's rules were
+    read again every 2 hours and the Anthropic credit ran out."""
+    lst = parse_directory(directory(card("b")))[0]
+
+    def rules_hash(page: str) -> str:
+        return parse_detail(page, lst).rules_hash
+
+    before = _b_page("<span>20 creators</span><span>$1,000.50 paid</span><span>3h ago</span>")
+    after = _b_page("<span>1,234 creators</span><span>$3,210 paid</span><span>12m ago</span>")
+    assert parse_detail(before, lst).page_hash != parse_detail(after, lst).page_hash
+    assert rules_hash(before) == rules_hash(after)
+    assert rules_hash(_b_page("", description=BAD + " No reuploads.")) != rules_hash(_b_page(""))
+    assert rules_hash(_b_page("", rate=200)) != rules_hash(_b_page(""))  # a pay change is read again
+
+
+def test_a_page_whose_live_counters_changed_is_not_extracted_again(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    fake = FakeAnthropic(default=answer_by_page)
+    client = claude(fake, db, settings)
+    pages = dict(pages)
+    pages[url("b")] = _b_page("<span>20 creators</span><span>$1,000 paid</span>")
+    run_discovery(settings, db, directory=FakeDirectory(pages), claude=client, now=NOW)  # type: ignore[arg-type]
+    pages[url("b")] = _b_page("<span>31 creators</span><span>$1,480 paid</span>")
+    before = len(fake.requests)
+    report = run_discovery(settings, db, directory=FakeDirectory(pages), claude=client, now=NOW)  # type: ignore[arg-type]
+    b = next(c for c in report.items if c.listing.campaign_id == "b")
+    assert "unchanged since the last check" in b.reasons[0]
+    asked = [r["messages"][0]["content"] for r in fake.requests[before:]]
+    assert not any("streamer_b" in page or "official sound" in page for page in asked)
+
+
+def test_out_of_credit_stops_discovery_with_one_alert_and_no_job_failure(
+    settings: Settings, db: sessionmaker[Session], pages: dict[str, str]
+) -> None:
+    from tests.rank.anthropic_mock import error
+
+    no_credit = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing."
+    fake = FakeAnthropic(default=lambda _body: error(400, "invalid_request_error", no_credit))
+    report = run_discovery(settings, db, directory=FakeDirectory(pages), claude=claude(fake, db, settings), now=NOW)  # type: ignore[arg-type]
+    assert len(fake.requests) == 1  # the rest of the campaigns wait for tomorrow
+    assert any("out of credit" in e for e in report.errors)
+    with session_scope(db) as s:
+        kinds = [e.to_state for e in s.scalars(select(EventRow).where(EventRow.entity == "alert"))]
+        assert kinds == ["anthropic_no_credit"]

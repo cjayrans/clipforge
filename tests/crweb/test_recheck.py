@@ -67,3 +67,57 @@ def test_a_recheck_reads_without_joining_and_resumes_when_every_rule_holds(
         assert kinds == ["join", "read"]
         assert get_flag(s, recheck.version_flag(cid)) == str(CATALOGUE_VERSION)
         assert recheck.due(s) == []
+
+
+def test_a_recheck_of_a_page_without_any_button_does_not_halt(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-12: an ended campaign's page shows neither button: the re-check reports it; no halt, nothing changed."""
+    from clipforge.crweb.browser import halted
+
+    sound = {"text": "Clip Danas Content", "category": "audio_requirements", "capability": "required_sound"}
+    _join(on, db, Fetcher(), extraction([*RULES["rules"], sound], channels=[]))
+    with session_scope(db) as s:
+        cid = s.scalars(select(CampaignRow)).one().id
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Earnings": "", "main": "This campaign has ended."})})
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=SEL, sleep=lambda _s: None)
+    fake = FakeAnthropic(default=lambda _b: json_text(RULES))
+    claude = ClaudeClient("sk-test", ledger=db, app=on.app, http_client=fake.http_client(), backoff_s=0)
+    out = recheck.recheck_campaign(on, db, cid, browser=br, claude=claude, directory=Directory(),
+                                   now=NOW.replace(hour=4))  # fmt: skip
+    assert "not re-checked" in out
+    assert "This campaign has ended" in out
+    assert fake.requests == []
+    assert page.shots == []
+    with session_scope(db) as s:
+        assert halted(s) is None
+        assert s.get(CampaignRow, cid).status is CampaignStatus.PAUSED  # type: ignore[union-attr]
+
+
+def test_a_renamed_campaign_is_not_rechecked_every_run(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-12: the brand renamed a joined campaign; the re-check registered the new name as another row and marked
+    only that one checked, so the original row was re-read with Sonnet every 2 hours."""
+    sound = {"text": "Clip Danas Content", "category": "audio_requirements", "capability": "required_sound"}
+    _join(on, db, Fetcher(), extraction([*RULES["rules"], sound], channels=[]))
+    with session_scope(db) as s:
+        cid = s.scalars(select(CampaignRow)).one().id
+        set_flag(s, recheck.version_flag(cid), "1")
+        assert recheck.due(s) == [cid]
+
+    class Renamed:
+        def get(self, u: str) -> str:
+            html = detail_page("a", description="Clip Dana's GTA 6 streams.")
+            return html.replace("Streamer a GTA 6 Clipping", "Streamer a Renamed Clipping")
+
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Submit": "", "main": BRIEF}, links=LINKS)})
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=SEL, sleep=lambda _s: None)
+    sounded = {"rules": [*RULES["rules"], sound], **{k: v for k, v in RULES.items() if k != "rules"}}
+    fake = FakeAnthropic(default=lambda _b: json_text(sounded))
+    claude = ClaudeClient("sk-test", ledger=db, app=on.app, http_client=fake.http_client(), backoff_s=0)
+    from clipforge.ingest import registry
+
+    kw = {"doc_render": None, "http": doc_http(), "asset_fetcher": Fetcher(), "root": registry.project_root()}
+    recheck.recheck_campaign(on, db, cid, browser=br, claude=claude, brief_kw=kw, directory=Renamed(),
+                             now=NOW.replace(hour=4))  # fmt: skip
+    with session_scope(db) as s:
+        assert len(s.scalars(select(CampaignRow)).all()) == 2  # the new name is its own row (as before)
+        assert get_flag(s, recheck.version_flag(cid)) == str(CATALOGUE_VERSION)
+        assert recheck.due(s) == []

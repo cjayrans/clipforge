@@ -37,6 +37,7 @@ RAW = ("Traceback", "Locator", "UTC", "Call log", "_failed", "cf ")
         (alerts.CR_AUTOMATION_HALTED, "Content Rewards automation stopped (unexpected_page): Locator.click", True),
         (alerts.CAMPAIGN_CLOSED, "Boeshi: Content Rewards stopped taking clips (out of budget).", True),
         (alerts.WORKER_STALE, "The worker heartbeat is older than 10 minutes.", True),
+        (alerts.ANTHROPIC_NO_CREDIT, "Anthropic account is out of credit: every Claude call is stopped", True),
     ],
 )
 def test_only_what_carson_must_see_reaches_telegram(kind: str, detail: str, sent: bool) -> None:
@@ -59,6 +60,16 @@ def test_morning_summary_counts_new_clips_and_logged_problems(factory: Factory, 
     assert text.startswith("1 new clip below. Tap Approve")
     assert "1 thing went wrong overnight" in text
     assert "ValueError" not in text
+
+
+def test_morning_summary_names_the_empty_anthropic_account(factory: Factory, session: Session) -> None:
+    """2026-12-12: "nothing good enough" was wrong when the account was out of credit; its own message went out."""
+    since = datetime(2026, 11, 23, 5, 0, tzinfo=UTC)
+    factory.campaign()
+    text = morning_summary_text(session, since, no_credit=True)
+    assert text.startswith("No new clips today: the Claude (Anthropic) account is out of credit")
+    assert "went wrong" not in text
+    assert morning_summary_text(session, since).startswith("No new clips today: no new streams")
 
 
 def test_morning_summary_without_campaigns_says_why(session: Session) -> None:

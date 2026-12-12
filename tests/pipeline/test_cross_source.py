@@ -188,3 +188,30 @@ def test_a_stage_timeout_fails_the_source_and_the_night_goes_on(
         alerts = s.scalars(select(EventRow).where(EventRow.to_state == "pipeline_stage_failed")).all()
         assert len(alerts) == 2
         assert all("cf source retry" in a.detail for a in alerts)
+
+
+def test_out_of_credit_at_copy_time_ends_the_night_with_one_alert(
+    pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, anthropic: FakeAnthropic
+) -> None:
+    """2026-12-11/12: the Anthropic account was out of credit; each candidate failed with its own alert (24 a night,
+    "26 things went wrong"). Now the first refusal ends the night: one plain alert, no pause, candidates kept."""
+    from tests.rank.anthropic_mock import error
+
+    no_credit = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing."
+    with two_sources_http():
+        _, source_id = add_campaign(db, pipe_settings, moment_profile="gta6-streamer")
+        anthropic.default = moment_tools(other=lambda body: error(400, "invalid_request_error", no_credit))
+        report = run_once(pipe_settings, deps=replace(deps, moment_signals=good_signals()))
+    assert report.rendered == 0
+    assert report.paused is None
+    assert report.no_credit
+    assert len([r for r in anthropic.requests if not r.get("tools")]) == 1  # one Sonnet call, then none
+    with session_scope(db) as s:
+        kinds = [e.to_state for e in s.scalars(select(EventRow).where(EventRow.entity == "alert"))]
+        assert kinds.count("anthropic_no_credit") == 1
+        assert "pipeline_stage_failed" not in kinds
+        assert "pipeline_empty" not in kinds
+        assert costs.is_paused(s) is None
+        cands = s.scalars(select(CandidateRow)).all()
+        assert len(cands) > 1
+        assert all(c.state is ClipState.CANDIDATE for c in cands)  # tried again the next night

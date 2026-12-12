@@ -24,11 +24,11 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from clipforge import compliance
+from clipforge import compliance, costs
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
 from clipforge.crweb import pace
-from clipforge.crweb.browser import Browser, CRSession, JoinBlocked, Selectors, StopAutomation
+from clipforge.crweb.browser import NO_JOIN_BUTTON, Browser, CRSession, JoinBlocked, Selectors, StopAutomation
 from clipforge.db import CampaignRow, DiscoveredCampaignRow, session_scope, utcnow
 from clipforge.discover import assets, campaign_gen, confirm, gaps, recheck
 from clipforge.discover.capabilities import CATALOGUE_VERSION
@@ -105,7 +105,8 @@ def apply_brief(
         overlay_ok = overlay is not None
     with session_scope(factory) as s:
         old = _existing(s, lst.url)
-        confirmed = confirm.confirmed_keys(s, old.id if old is not None else None)
+        old_id = old.id if old is not None else None
+        confirmed = confirm.confirmed_keys(s, old_id)
     ctx = judge_context(
         settings, full, page_text=page, docs=docs, confirmed=confirmed, overlay_ok=overlay_ok, overlay_problem=problem
     )
@@ -120,6 +121,8 @@ def apply_brief(
     with session_scope(factory) as s:
         row, status, why = campaign_gen.register(s, settings, campaign, page_text=page, allow_resume=allow_resume)
         set_flag(s, recheck.version_flag(row.id), str(CATALOGUE_VERSION))
+        if old_id is not None and old_id != row.id:  # the brand renamed the campaign: the row found by its URL was
+            set_flag(s, recheck.version_flag(old_id), str(CATALOGUE_VERSION))  # checked too (else re-read every run)
         blocked = blocking(rules)
         hard = [r for r in blocked if not needs_operator(r)]
         if hard:
@@ -187,7 +190,10 @@ def join_campaign(
     try:
         with browser.open() as cr:
             cr.goto(url)
-            if not cr.present(sel.joined_marker):
+            seen = cr.first_present([sel.joined_marker, sel.join_button])  # the page renders after load
+            if seen is None:  # neither button: application only, ended or closed (2026-12-12): that campaign only
+                raise JoinBlocked(cr.no_button_reason(NO_JOIN_BUTTON))
+            if seen != sel.joined_marker:
                 why = cr.join_blocked()
                 if why is not None:
                     raise JoinBlocked(why)
@@ -213,6 +219,9 @@ def join_campaign(
             settings, factory, detail, brief, claude=claude, pre_join=rules, channels_hint=extraction.channels, now=now,
             **(brief_kw or {}),
         )  # fmt: skip
+    except costs.AnthropicOutOfCredit as exc:  # joined, brief not checked: the next run reads it again
+        log.warning("brief of %s not read: %s", url, exc)
+        return "deferred"
     except RulesError as exc:
         log.warning("brief of %s not read: %s", url, exc)
         with session_scope(factory) as s:

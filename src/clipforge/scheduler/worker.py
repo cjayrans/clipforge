@@ -176,10 +176,12 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
     finally:
         from datetime import timedelta
 
+        from clipforge import costs
         from clipforge.review.deliver import morning_summary_text
 
         with session_scope(ctx.factory) as session:
-            text = morning_summary_text(session, started - timedelta(hours=4))
+            no_credit = costs.anthropic_no_credit_today(session, ctx.settings.app, now=ctx.clock())
+            text = morning_summary_text(session, started - timedelta(hours=4), no_credit=no_credit)
         run_sync(ctx.notifier.send_text(text))
 
 

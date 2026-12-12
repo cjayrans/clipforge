@@ -196,3 +196,53 @@ def test_schema_helpers():
         "required": ["a"],
         "additionalProperties": False,
     }
+
+
+NO_CREDIT = (
+    "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase "
+    "credits."
+)
+
+
+def test_out_of_credit_alerts_once_and_stops_calls_for_the_day(client, fake, ledger):
+    """2026-12-09: the account's credit ran out; every call failed and each failure was its own alert (26 a night).
+    Now: one alert, a flag for the day, and later calls are refused before any request."""
+    from clipforge.db import EventRow, FlagRow, session_scope
+
+    fake.add(error(400, "invalid_request_error", NO_CREDIT))
+    with pytest.raises(costs.AnthropicOutOfCredit):
+        call_json(client)
+    with pytest.raises(costs.AnthropicOutOfCredit):
+        call_tool(client)
+    assert len(fake.requests) == 1  # the second call never reached the API
+    with session_scope(ledger) as s:
+        alerts = [e.to_state for e in s.scalars(select(EventRow).where(EventRow.entity == "alert"))]
+        assert alerts == ["anthropic_no_credit"]
+        assert s.get(FlagRow, costs.ANTHROPIC_NO_CREDIT_FLAG) is not None
+
+
+def test_out_of_credit_flag_only_holds_for_that_day(client, fake, ledger, app_config):
+    from datetime import UTC, datetime, timedelta
+
+    from clipforge.db import FlagRow, session_scope
+
+    with session_scope(ledger) as s:
+        yesterday = datetime.now(UTC) - timedelta(days=1)
+        assert costs.mark_anthropic_no_credit(s, app_config, now=yesterday)
+        assert not costs.mark_anthropic_no_credit(s, app_config, now=yesterday)  # alerted once that day
+        assert not costs.anthropic_no_credit_today(s, app_config)
+        assert s.get(FlagRow, costs.ANTHROPIC_NO_CREDIT_FLAG) is not None
+    fake.add(tool_use("t", {"x": 1}))
+    assert call_tool(client).data == {"x": 1}  # a new day tries again
+
+
+def test_other_bad_requests_are_not_out_of_credit(client, fake, ledger):
+    from clipforge.db import EventRow, session_scope
+    from clipforge.rank.claude_client import is_out_of_credit
+
+    fake.add(error(400, "invalid_request_error", "max_tokens: too large"))
+    with pytest.raises(anthropic.BadRequestError) as exc:
+        call_tool(client)
+    assert not is_out_of_credit(exc.value)
+    with session_scope(ledger) as s:
+        assert s.scalars(select(EventRow).where(EventRow.entity == "alert")).all() == []

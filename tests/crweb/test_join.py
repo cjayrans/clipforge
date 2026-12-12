@@ -220,3 +220,65 @@ def test_a_greyed_out_join_button_skips_that_campaign_without_a_halt(on: Setting
     with session_scope(db) as s:
         assert halted(s) is None
         assert s.scalars(select(CampaignRow)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("main", "reason"),
+    [
+        ("Apply to work on this campaign", "no Join Campaign button"),
+        ("This campaign has ended and takes no new creators.", "This campaign has ended and takes no new creators"),
+    ],
+)
+def test_a_signed_in_page_without_join_or_submit_skips_that_campaign_without_a_halt(
+    on: Settings, db: sessionmaker[Session], main: str, reason: str
+) -> None:
+    """2026-12-12: a campaign page that shows neither Join Campaign nor Submit clip (application only, ended) halted
+    every auto-submit for three days. Now only that campaign is skipped (join_failed, never retried): no click, no
+    screenshot, no halt."""
+    from clipforge.crweb.browser import halted
+    from clipforge.db import CRActionRow
+
+    screens = {CAMP: Screen(CAMP, elements={"text=Earnings": "", "main": main})}
+    decision, page = run(on, db, screens, GOOD_RULES)
+    assert decision == "join_failed"
+    assert all(kind != "click" for kind, _ in page.actions)
+    assert page.shots == []
+    with session_scope(db) as s:
+        assert halted(s) is None
+        assert s.scalars(select(CampaignRow)).all() == []
+        assert [e.to_state for e in s.scalars(select(EventRow).where(EventRow.entity == "alert"))] == []
+        action = s.scalars(select(CRActionRow)).one()
+        assert action.outcome == "failed"
+        assert reason in action.detail
+
+
+def test_a_signed_out_page_without_join_or_submit_still_halts(on: Settings, db: sessionmaker[Session]) -> None:
+    """Invariant 14: without the signed-in sidebar the missing buttons may be a logged-out session: halt."""
+    from clipforge.crweb.browser import halted
+
+    screens = {CAMP: Screen(CAMP, elements={"main": "Apply to work on this campaign"})}
+    decision, page = run(on, db, screens, GOOD_RULES)
+    assert decision == "halted"
+    assert page.shots
+    with session_scope(db) as s:
+        assert halted(s) is not None
+
+
+def test_out_of_credit_after_joining_defers_instead_of_failing_for_good(
+    on: Settings, db: sessionmaker[Session]
+) -> None:
+    """The brief could not be checked (Anthropic credit used up): the next run reads it again; `join_failed` would
+    never retry it."""
+    from tests.rank.anthropic_mock import error
+
+    page = FakePage(dict(JOINED))
+    br = Browser(on, db, context_factory=lambda _p, _h: FakeContext(page), selectors=SEL, sleep=lambda _s: None)
+    no_credit = "Your credit balance is too low to access the Anthropic API."
+    fake = FakeAnthropic(default=lambda _body: error(400, "invalid_request_error", no_credit))
+    claude = ClaudeClient("sk-test", ledger=db, app=on.app, http_client=fake.http_client(), backoff_s=0)
+    lst = parse_directory(directory(card("a")))[0]
+    detail = parse_detail(detail_page("a", description=GOOD), lst)
+    ext = Extraction(kind="stream_clipping", channels=["streamer_a"], summary="")
+    assert join_campaign(on, db, detail, [], ext, browser=br, claude=claude, now=NOW) == "deferred"
+    with session_scope(db) as s:
+        assert s.scalars(select(CampaignRow)).all() == []

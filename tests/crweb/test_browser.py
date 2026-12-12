@@ -368,3 +368,26 @@ def test_block_campaign_leaves_a_stopped_campaign_alone(on: Settings, db: sessio
         assert s.get(CampaignRow, cid).status is CampaignStatus(status)  # type: ignore[union-attr]
         assert s.get(SubmissionRow, sub_id).state is SubmissionState.AWAITING  # type: ignore[union-attr]
         assert not s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()
+
+
+def test_a_signed_in_page_without_any_button_closes_only_that_campaign(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-12: neither Submit clip nor Join Campaign on a signed-in campaign page (ended or closed). Like a
+    greyed-out button: that campaign is paused, its open submissions are missed, no click, no halt."""
+    from clipforge.crweb.browser import halted
+    from clipforge.db import CampaignRow
+    from clipforge.schemas import CampaignStatus
+
+    with session_scope(db) as s:
+        sub_id = _live_post(Factory(s)).id
+    page = FakePage({CAMP: Screen(CAMP, elements={"text=Earnings": "", "main": "Joined"})})
+    assert submit_due(on, db, browser=browser(on, db, page), now=NOW + timedelta(minutes=2)) == 0
+    assert all(kind != "click" for kind, _ in page.actions)
+    assert page.shots == []
+    with session_scope(db) as s:
+        assert halted(s) is None
+        sub = s.get(SubmissionRow, sub_id)
+        assert sub is not None
+        assert sub.state is SubmissionState.MISSED
+        assert s.get(CampaignRow, sub.campaign_id).status is CampaignStatus.PAUSED  # type: ignore[union-attr]
+        (alert,) = s.scalars(select(EventRow).where(EventRow.to_state == "campaign_closed")).all()
+        assert "no Submit clip button" in alert.detail

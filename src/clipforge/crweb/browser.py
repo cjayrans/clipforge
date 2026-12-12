@@ -4,7 +4,9 @@ The profile lives in `data/<crweb.profile_dir>` and is logged in once by the ope
 code never types or stores a password and never fills a password field. After every navigation and click the page is
 checked: a page off contentrewards.com, a login prompt or a password field, or a CAPTCHA raises `StopAutomation`,
 which takes a screenshot to `data/browser/incidents/`, sets the halt flag (cleared only by `cf cr resume`), alerts the
-operator and is never retried. A selector that is not on the page raises `StopAutomation` too (unexpected page).
+operator and is never retried. A selector that is not on the page raises `StopAutomation` too (unexpected page),
+except a signed-in campaign page that shows neither Join Campaign nor Submit clip: that closes only that campaign
+(`SubmitBlocked` / `JoinBlocked`, Carson 2026-12-12), like a greyed-out button.
 """
 
 from __future__ import annotations
@@ -61,6 +63,14 @@ BLOCK_WORDS = ("budget", "paused", "ended", "closed", "no longer", "not acceptin
 
 
 NO_REASON = "the Submit clip button is greyed out"
+NO_JOIN_BUTTON = "the campaign page has no Join Campaign button (application only, ended or closed)"
+NO_SUBMIT_BUTTON = "the campaign page has no Submit clip button (ended or closed)"
+# A page with neither button that reads like an error page is not a closed campaign: halt (invariant 14).
+PAGE_ERROR_WORDS = (
+    "something went wrong", "not found", "could not be found", "couldn't be found", "does not exist", "doesn't exist",
+    "404", "application error", "an error occurred", "try again", "exception",
+)  # fmt: skip
+NO_BUTTON_FLAG = "cr_no_button_day"  # value: the operator-tz date a campaign was closed for showing no button
 OUT_OF_BUDGET = ("out of budget", "no budget", "budget is spent", "budget spent", "budget exhausted", "budget reached")
 
 
@@ -228,6 +238,9 @@ class CRSession:
     sleep: Callable[[float], None] = time.sleep
     rng: random.Random = field(default_factory=random.Random)
     log: list[str] = field(default_factory=list)
+    # Called before a campaign is closed for showing neither button (Browser: at most one a day, else a halt).
+    on_no_button: Callable[[str], None] | None = None
+    expected_path: str | None = None  # the path last asked for with goto (the campaign page)
 
     def pause(self) -> None:
         self.sleep(self.rng.uniform(*self.delay_s))
@@ -235,6 +248,7 @@ class CRSession:
     def goto(self, url: str) -> None:
         compliance.assert_automation_host(url)
         self.pause()
+        self.expected_path = urlsplit(url).path
         self.page.goto(url, timeout=self.timeout_ms)
         self.log.append(f"goto {urlsplit(url).path}")
         check_page(self.page, self.sel)
@@ -272,18 +286,50 @@ class CRSession:
         (a greyed-out button with no reason may be a page still loading: a halt too)."""
         if not logged_in(self.page, self.sel):
             raise StopAutomation("login_prompt", "the campaign page is not signed in")
-        if not self.present(self.sel.submit_open) and self.present(self.sel.join_button):
+        seen = self.first_present([self.sel.submit_open, self.sel.join_button])  # the page renders after load
+        if seen is None:  # neither button (2026-12-12): that campaign only, if it is surely its rendered page
+            return self.no_button_reason(NO_SUBMIT_BUTTON)
+        if not self.present(self.sel.submit_open):
             return "not joined on Content Rewards"
         if self.enabled(self.sel.submit_open, "the Submit button"):
             return None
+        reason = self.page_reason(NO_REASON)
+        if reason == NO_REASON:
+            raise StopAutomation("unexpected_page", "Submit clip is greyed out and the page says no reason")
+        return reason
+
+    def page_reason(self, fallback: str) -> str:
+        """The campaign page's own line saying why it takes no action (budget, closed, ended…), else `fallback`."""
         try:
             text = self.text(self.sel.brief_container, "the campaign page")
         except StopAutomation:
             text = ""
         reason = block_reason(text)
-        if reason == NO_REASON:
-            raise StopAutomation("unexpected_page", "Submit clip is greyed out and the page says no reason")
-        return reason
+        return fallback if reason == NO_REASON else reason
+
+    def no_button_reason(self, fallback: str) -> str:
+        """The page shows neither Join Campaign nor Submit clip (application only, ended, closed). That closes only
+        that campaign (Carson 2026-12-12: one such page halted all auto-submits for 3 days), and only when the page is
+        surely that campaign's rendered, signed-in page: signed-in markers configured and all shown, the URL still
+        the campaign's, its main text there and not an error page, and no other campaign closed this way today
+        (renamed buttons would close every campaign one by one). Anything else halts (invariant 14)."""
+        if not self.sel.signed_in_markers:
+            raise StopAutomation("unexpected_page", "no Join or Submit button, and no signed-in markers are configured")
+        if not logged_in(self.page, self.sel):
+            raise StopAutomation("login_prompt", "the campaign page is not signed in")
+        here = urlsplit(self.page.url or "").path.rstrip("/")
+        if self.expected_path is None or here != self.expected_path.rstrip("/"):
+            moved = f"no Join or Submit button, and the page moved to {here or 'blank'}"
+            raise StopAutomation("unexpected_page", moved)
+        text = self.text(self.sel.brief_container, "the campaign page text").strip()  # missing: unexpected_page
+        if not text:
+            raise StopAutomation("unexpected_page", "no Join or Submit button, and the campaign page is empty")
+        if any(w in text.lower() for w in PAGE_ERROR_WORDS):
+            raise StopAutomation("unexpected_page", "no Join or Submit button, and the page reads like an error page")
+        if self.on_no_button is not None:
+            self.on_no_button(fallback)
+        reason = block_reason(text)
+        return fallback if reason == NO_REASON else reason
 
     def join_blocked(self) -> str | None:
         """On a signed-in campaign page not joined yet: why Join is off (the page's notice, or a plain fallback), or
@@ -292,12 +338,7 @@ class CRSession:
         still halts after the click (the sign-in prompt it leads to, invariant 14)."""
         if self.enabled(self.sel.join_button, "the Join Campaign button"):
             return None
-        try:
-            text = self.text(self.sel.brief_container, "the campaign page")
-        except StopAutomation:
-            text = ""
-        reason = block_reason(text)
-        return "the Join Campaign button is greyed out" if reason == NO_REASON else reason
+        return self.page_reason("the Join Campaign button is greyed out")
 
     def text(self, selector: str, what: str) -> str:
         return self.require(selector, what).inner_text(timeout=self.timeout_ms)
@@ -328,6 +369,18 @@ class CRSession:
             self.page.wait_for_timeout(500)
         check_page(self.page, self.sel)
         raise StopAutomation("unexpected_page", f"{what} not found ({' | '.join(wanted)})")
+
+    def first_present(self, selectors: list[str], *, seconds: float = 20.0) -> str | None:
+        """Wait (page time, no extra pause) until one of `selectors` is on the page; returns it, or None when none
+        showed up. The page is still checked (invariant 14) either way."""
+        wanted = [x for x in selectors if x]
+        for _ in range(max(1, int(seconds * 2))):
+            for selector in wanted:
+                if self.present(selector):
+                    return selector
+            self.page.wait_for_timeout(500)
+        check_page(self.page, self.sel)
+        return None
 
     def wait_gone(self, selector: str, what: str, *, seconds: float = 20.0) -> None:
         for _ in range(max(1, int(seconds * 2))):
@@ -393,7 +446,8 @@ class Browser:
             ctx = self.context_factory(self.profile, self.cfg.headless if headless is None else headless)
             try:
                 page = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
-                cr = CRSession(page, self.sel, self.cfg.delay_s, self.cfg.nav_timeout_s * 1000, sleep=self.sleep)
+                cr = CRSession(page, self.sel, self.cfg.delay_s, self.cfg.nav_timeout_s * 1000, sleep=self.sleep,
+                               on_no_button=self._no_button_today)  # fmt: skip
                 try:
                     yield cr
                 except SubmitBlocked:
@@ -412,6 +466,23 @@ class Browser:
                 if pw is not None:
                     with contextlib.suppress(Exception):
                         pw.stop()
+
+    def _no_button_today(self, reason: str) -> None:
+        """At most one campaign a day is closed for showing neither button; a second one halts: the buttons may have
+        been renamed (selector drift), which would otherwise close every campaign one by one."""
+        day = utcnow().astimezone(self.settings.app.tz).date().isoformat()
+        with session_scope(self.factory) as s:
+            flag = s.get(FlagRow, NO_BUTTON_FLAG)
+            if flag is not None and flag.value == day:
+                raise StopAutomation(
+                    "unexpected_page",
+                    "a second campaign page today shows neither Join Campaign nor Submit clip: the buttons may have "
+                    "changed (check with cf cr inspect)",
+                )
+            if flag is None:
+                s.add(FlagRow(key=NO_BUTTON_FLAG, value=day))
+            else:
+                flag.value = day
 
     def _incident(self, page: Page, exc: StopAutomation) -> None:
         self.incidents.mkdir(parents=True, exist_ok=True)

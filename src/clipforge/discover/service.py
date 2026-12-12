@@ -398,7 +398,7 @@ def run_discovery(
             continue
         if (
             prior is not None
-            and prior.page_hash == detail.page_hash
+            and prior.page_hash == detail.rules_hash
             and prior.checked_on is not None
             and prior.checked_on >= (now - timedelta(days=RECHECK_DAYS)).date()
             and prior.decision in ("skipped",)
@@ -415,6 +415,9 @@ def run_discovery(
             report.errors.append(f"{lst.url}: {exc}"[:300])
             report.items.append(Checked(lst, "error", [str(exc)[:200]]))
             continue
+        except costs.AnthropicOutOfCredit as exc:  # alerted once by the client; the rest waits for tomorrow
+            report.errors.append(str(exc)[:300])
+            break
         visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
         rules = judge_all(visible, judge_context(settings, detail, page_text=page, docs=docs))
         rate = best_rate(detail, ours)
@@ -503,7 +506,7 @@ def _store(
             row.rules_json = [r.model_dump(mode="json") for r in rules]
             row.checked_on = now.date() if isinstance(now, datetime) else date.today()
         if detail is not None:
-            row.page_hash = detail.page_hash
+            row.page_hash = detail.rules_hash
 
 
 @dataclass
@@ -561,6 +564,9 @@ def check_and_join(
     except RulesError as exc:
         log.warning("check_and_join %s: %s", url, exc)
         return OneResult("error", "I couldn't read that campaign's rules right now. Try again later.")
+    except costs.AnthropicOutOfCredit:
+        return OneResult("error", "The Claude (Anthropic) account is out of credit, so I can't read the rules. Add "
+                         "credit at console.anthropic.com, then ask again.")  # fmt: skip
     visible = [r for r in extraction.rules if not is_hidden_notice(r.text)]
     rules = judge_all(visible, judge_context(settings, detail, page_text=page, docs=docs))
     hard, _deferred = blocking_before_join(rules)

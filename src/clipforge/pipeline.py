@@ -216,6 +216,7 @@ class RunReport:
     purged: int = 0
     stopped_early: bool = False
     no_new_footage: bool = False  # finder-v3: nothing to download, rank or render; nothing was spent
+    no_credit: bool = False  # the Anthropic account ran out of credit (alerted once by the client)
     campaigns_processed: list[int] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     source_stats: list[str] = field(default_factory=list)  # per source: download size, disk, stage times
@@ -575,10 +576,11 @@ class Pipeline:
 
     def _isolated(self, stage: str, entity: int | str, fn: Callable[[], Any]) -> Any:
         """Run one stage. Expected failures (`_StageFailed`) were recorded by the stage; anything else is rolled
-        back (by the stage's session_scope) and alerted. SpendCapReached propagates to stop the run."""
+        back (by the stage's session_scope) and alerted. SpendCapReached and AnthropicOutOfCredit propagate to stop
+        the run."""
         try:
             return fn()
-        except costs.SpendCapReached:
+        except (costs.SpendCapReached, costs.AnthropicOutOfCredit):
             raise
         except costs.SourceSpendCapReached as exc:
             self._source_capped(exc)
@@ -635,6 +637,9 @@ class Pipeline:
             self._render_pending()  # Phase B: the best candidates across sources
         except costs.SpendCapReached as exc:
             self._pause(exc)
+        except costs.AnthropicOutOfCredit as exc:  # alerted once by the client; work waits for the next night
+            self.report.no_credit = True
+            self._problem(f"stopped: {exc}")
         self._isolated("purge", "done sources", self._purge_done)
         self._finish()
         return self.report
@@ -672,7 +677,7 @@ class Pipeline:
                 set_flag(s, LAST_NIGHT_FLAG, json.dumps(sorted(set(self.report.campaigns_processed))))
             if self.report.no_new_footage:
                 alerts.raise_alert(s, alerts.NO_NEW_FOOTAGE, "nightly", NO_NEW_FOOTAGE_TEXT)
-            elif self.report.ready == 0 and self.report.paused is None:
+            elif self.report.ready == 0 and self.report.paused is None and not self.report.no_credit:
                 why = "; ".join(self.report.problems[:5]) or "no unprocessed sources on active campaigns"
                 alerts.raise_alert(s, alerts.PIPELINE_EMPTY, "nightly", f"Nightly run produced no clips: {why}")
         log.info("%s", summary)

@@ -47,6 +47,7 @@ CAMPAIGN_PAUSED = "campaign_paused"  # a rule we cannot support was found after 
 CAMPAIGN_CLOSED = "campaign_closed"  # Content Rewards stopped taking clips (out of budget, paused, not joined)
 NO_NEW_FOOTAGE = "no_new_footage"
 GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
+ANTHROPIC_NO_CREDIT = "anthropic_no_credit"  # the Anthropic account's credit is used up: Claude stopped for the day
 
 # What reaches Telegram (2026-12-06, Carson: only what he must see, in plain words). Every other kind is stored as an
 # events row and logged; the morning summary counts them. kind -> fixed text, or None to send the alert's own text
@@ -57,6 +58,9 @@ TELEGRAM_KINDS: dict[str, str | None] = {
     "Docker is open.",
     GEMINI_FREE_TIER: "The AI that watches streams has a billing problem, so no new clips tonight. "
     "Ask Claude to check.",
+    ANTHROPIC_NO_CREDIT: "Your Claude (Anthropic) account is out of credit, so no clips can be written and no new "
+    "campaigns checked. Add credit at console.anthropic.com, under Billing (turn on auto-reload so it doesn't happen "
+    "again). Everything starts again by itself the next night.",
     DISCOVERY: None,  # sent only when a campaign was joined (discover/service.py)
     RERENDER_FAILED: "Couldn't make a new version of that clip. The video you already have still works: tap Approve "
     "or Reject on it.",

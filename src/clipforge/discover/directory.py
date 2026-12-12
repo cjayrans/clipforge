@@ -33,6 +33,9 @@ from clipforge.schemas import HostedOn, hosted_on
 BASE = "https://contentrewards.com"
 USER_AGENT = "Mozilla/5.0 (compatible; clipforge-discovery/1.0; one operator, a few pages a night)"
 TIMEOUT_S = 20.0
+# Live counters on a campaign page (see Detail.rules_hash): "3h ago" / "12 minutes ago", then "1,234", "$3.2K", "12m".
+_AGO_RE = re.compile(r"\d[\d,.]*\s*[a-z]{0,7}\s+ago\b", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"\d[\d,.]*[kmb]?\b", re.IGNORECASE)
 _PUSH_RE = re.compile(r'self\.__next_f\.push\(\[\d+,\s*("(?:[^"\\]|\\.)*")\]\)')
 
 
@@ -122,6 +125,17 @@ class Detail:
     @property
     def page_hash(self) -> str:
         return hashlib.sha256(self.page_text.encode("utf-8")).hexdigest()
+
+    @property
+    def rules_hash(self) -> str:
+        """Whether the rules may have changed: `page_hash` with every number in the visible page text masked. That
+        text carries live counters (budget paid, creators, views) that change between two runs, so the exact hash
+        never matched and every campaign's rules were read again every 2 hours (2026-12-12: the Anthropic credit ran
+        out). The structured header (title, payout rates, status) and the description stay exact."""
+        text = self.page_text
+        head = text[: len(text) - len(self.visible_text)]
+        masked = _NUMBER_RE.sub("#", _AGO_RE.sub("# ago", self.visible_text))
+        return hashlib.sha256((head + masked).encode("utf-8")).hexdigest()
 
     def pay_for(self, platform: str) -> PlatformPay | None:
         return next((p for p in self.payouts if p.platform == platform), None)

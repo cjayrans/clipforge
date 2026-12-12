@@ -32,6 +32,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 from clipforge import costs
 from clipforge.config import AppConfig, Settings
 from clipforge.db import session_scope
+from clipforge.review import alerts
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,16 @@ RETRYABLE: tuple[type[BaseException], ...] = (
     anthropic.ConflictError,  # 409
     anthropic.APIConnectionError,  # network, incl. APITimeoutError
 )
+
+
+NO_CREDIT_ENTITY = "anthropic"
+_NO_CREDIT_WORDS = "credit balance is too low"
+
+
+def is_out_of_credit(exc: BaseException) -> bool:
+    """Anthropic's 400 for an account whose prepaid credit is used up (seen 2026-12-09: "Your credit balance is too
+    low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.")."""
+    return isinstance(exc, anthropic.BadRequestError) and _NO_CREDIT_WORDS in str(exc).lower()
 
 
 class RankError(RuntimeError):
@@ -104,20 +115,40 @@ class ClaudeClient:
         watchdog.check()  # StageTimeout when the rank/copy stage used its active-time ceiling
         with session_scope(self.ledger) as s:
             costs.guard(s, self.app)  # raises SpendCapReached before spending anything
+            if costs.anthropic_no_credit_today(s, self.app):
+                raise costs.AnthropicOutOfCredit("seen earlier today")
         attempts = 0
-        for attempt in Retrying(
-            retry=retry_if_exception_type(RETRYABLE),
-            stop=stop_after_attempt(self.max_attempts),
-            wait=wait_exponential(multiplier=self.backoff_s, max=30),
-            reraise=True,
-        ):
-            with attempt:
-                attempts += 1
-                if attempts > 1:
-                    log.warning("anthropic retry %d/%d for %s", attempts, self.max_attempts, params.get("model"))
-                message = self._sdk.messages.create(**params)
+        try:
+            for attempt in Retrying(
+                retry=retry_if_exception_type(RETRYABLE),
+                stop=stop_after_attempt(self.max_attempts),
+                wait=wait_exponential(multiplier=self.backoff_s, max=30),
+                reraise=True,
+            ):
+                with attempt:
+                    attempts += 1
+                    if attempts > 1:
+                        log.warning("anthropic retry %d/%d for %s", attempts, self.max_attempts, params.get("model"))
+                    message = self._sdk.messages.create(**params)
+        except anthropic.BadRequestError as exc:
+            if is_out_of_credit(exc):
+                self._stop_no_credit(exc)
+            raise
         self._record(params["model"], message, service)
         return message, attempts
+
+    def _stop_no_credit(self, exc: anthropic.BadRequestError) -> None:
+        """Out of credit: flag today (every later call is refused before any request), alert once, and raise
+        `AnthropicOutOfCredit`, which ends the nightly run and the discovery run without one alert per item."""
+        with session_scope(self.ledger) as s:
+            if costs.mark_anthropic_no_credit(s, self.app):
+                alerts.raise_alert(
+                    s, alerts.ANTHROPIC_NO_CREDIT, NO_CREDIT_ENTITY,
+                    "Anthropic account is out of credit: every Claude call is stopped for today. Add credit at "
+                    "console.anthropic.com (Billing).",
+                )  # fmt: skip
+        log.warning("anthropic: account out of credit; Claude calls stopped for today")
+        raise costs.AnthropicOutOfCredit(_NO_CREDIT_WORDS) from exc
 
     def _record(self, model: str, message: anthropic.types.Message, service: str = SERVICE) -> None:
         # Priced by the model we asked for (config.prices is keyed by it). Thinking tokens are billed as output and

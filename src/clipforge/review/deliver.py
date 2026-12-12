@@ -94,9 +94,10 @@ def check_worker_heartbeat(session: Session, settings: Settings, now: datetime) 
     return True
 
 
-def morning_summary_text(session: Session, since: datetime) -> str:
+def morning_summary_text(session: Session, since: datetime, *, no_credit: bool = False) -> str:
     """One line after the nightly run (Carson, 2026-12-06): how many clips wait for review, why there are none, and
-    how many problems were only logged (alerts kept out of Telegram)."""
+    how many problems were only logged (alerts kept out of Telegram). `no_credit`: the Anthropic account ran out of
+    credit today (its own alert already went out), which is then the reason given."""
     from sqlalchemy import func
 
     from clipforge.db import CampaignRow, ClipRow
@@ -121,6 +122,8 @@ def morning_summary_text(session: Session, since: datetime) -> str:
             "No clips today: no campaign is active. Every 2 hours I look for GTA 6 campaigns I can do and "
             "join them myself. You'll get a message when I join one."
         )
+    elif no_credit:
+        line = "No new clips today: the Claude (Anthropic) account is out of credit (see the message about it)."
     else:
         line = "No new clips today: no new streams from your streamers, or nothing good enough."
     if problems:

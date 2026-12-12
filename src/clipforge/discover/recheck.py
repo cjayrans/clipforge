@@ -19,9 +19,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from clipforge import compliance
 from clipforge.compliance import ComplianceError
 from clipforge.config import Settings
+from clipforge.costs import AnthropicOutOfCredit
 from clipforge.db import CampaignRow, EventRow, session_scope, utcnow
 from clipforge.discover.capabilities import CATALOGUE_VERSION
-from clipforge.review.service import get_flag
+from clipforge.review.service import get_flag, set_flag
 from clipforge.schemas import CampaignStatus
 
 log = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
                      directory: object | None = None) -> str:  # fmt: skip
     """Read the joined campaign page (paced, read only) and check it again. Returns a one-line result."""
     from clipforge.crweb import pace
-    from clipforge.crweb.browser import Browser, StopAutomation
+    from clipforge.crweb.browser import NO_JOIN_BUTTON, Browser, StopAutomation
     from clipforge.crweb.join import apply_brief, listing_from_page, read_joined_brief
     from clipforge.discover.directory import DirectoryClient, parse_detail
     from clipforge.rank.claude_client import ClaudeClient
@@ -83,6 +84,11 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
         if row.status is CampaignStatus.PAUSED and paused_by_operator(s, campaign_id):
             return f"{name}: you paused it yourself; resume it with `cf campaign resume {campaign_id}` first."
     compliance.assert_automation_host(url)
+    from clipforge import costs
+
+    with session_scope(factory) as s:
+        if costs.anthropic_no_credit_today(s, settings.app, now=now):  # its brief could not be checked: no page read
+            return f"{name}: not re-checked today: the Anthropic account is out of credit."
     reason = browser.usable()
     if reason is not None:
         return f"{name}: not re-checked, the browser is not usable ({reason})."
@@ -104,7 +110,14 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
             cr.goto(url)
             # the page renders after load: wait for either button before deciding (2026-12-08: an instant check
             # found nothing on a joined campaign)
-            if cr.wait_any([sel.joined_marker, sel.join_button], "the campaign page") != sel.joined_marker:
+            seen = cr.first_present([sel.joined_marker, sel.join_button])
+            if seen is None:  # neither button on the page (ended or closed, 2026-12-12): no halt
+                why = cr.no_button_reason(NO_JOIN_BUTTON)
+                with session_scope(factory) as s:
+                    pace.finish(s, action_id, "blocked", why[:500])
+                    set_flag(s, version_flag(campaign_id), str(CATALOGUE_VERSION))  # not read again every run
+                return f"{name}: not re-checked: {why}."
+            if seen != sel.joined_marker:
                 with session_scope(factory) as s:
                     pace.finish(s, action_id, "not_joined")
                 return f"{name}: the page does not show it as joined; nothing changed."
@@ -136,6 +149,9 @@ def nightly(factory: sessionmaker[Session], rechecker: Rechecker) -> list[str]:
     for cid in ids:
         try:
             out.append(rechecker(cid))
+        except AnthropicOutOfCredit as exc:  # the rest wait for tomorrow: no more page reads tonight
+            out.append(f"campaign {cid}: re-check stopped: {exc}"[:300])
+            break
         except Exception as exc:  # noqa: BLE001 - one campaign never stops discovery
             log.warning("re-check of campaign %s failed: %s", cid, exc)
             out.append(f"campaign {cid}: re-check failed: {type(exc).__name__}: {exc}"[:300])

@@ -99,12 +99,24 @@ class GeminiFreeTier(GeminiCapReached):
         )
 
 
+class AnthropicOutOfCredit(RuntimeError):
+    """Anthropic said the account's prepaid credit is used up. Every Claude call would fail the same way, so all
+    Claude work stops for the rest of the operator-tz day (flag `ANTHROPIC_NO_CREDIT_FLAG`) and the operator is
+    alerted once. Not a pause: nothing to resume; the next day tries again (2026-12-12: one empty account sent 26
+    failure alerts a night)."""
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(f"Anthropic account is out of credit: {detail}"[:500])
+
+
 class UnknownPrice(KeyError):
     pass
 
 
 GEMINI_SERVICE = "gemini"
 GEMINI_FREE_TIER_FLAG = "gemini_free_tier"  # value: the operator-tz night (YYYY-MM-DD) it was seen
+ANTHROPIC_NO_CREDIT_FLAG = "anthropic_no_credit"  # value: the operator-tz night (YYYY-MM-DD) it was seen
 
 
 @dataclass(frozen=True)
@@ -287,6 +299,25 @@ def mark_gemini_free_tier(session: Session, app: AppConfig, *, now: datetime | N
         flag.value = key
     session.flush()
     return True
+
+
+def mark_anthropic_no_credit(session: Session, app: AppConfig, *, now: datetime | None = None) -> bool:
+    """Stop Claude calls for the rest of today. Returns True the first time today (the caller alerts once)."""
+    key = night_key(now or utcnow(), app.tz)
+    flag = session.get(FlagRow, ANTHROPIC_NO_CREDIT_FLAG)
+    if flag is not None and flag.value == key:
+        return False
+    if flag is None:
+        session.add(FlagRow(key=ANTHROPIC_NO_CREDIT_FLAG, value=key))
+    else:
+        flag.value = key
+    session.flush()
+    return True
+
+
+def anthropic_no_credit_today(session: Session, app: AppConfig, *, now: datetime | None = None) -> bool:
+    flag = session.get(FlagRow, ANTHROPIC_NO_CREDIT_FLAG)
+    return flag is not None and flag.value == night_key(now or utcnow(), app.tz)
 
 
 def gemini_spend(session: Session, *, source_id: int | None = None, since: datetime | None = None) -> float:
