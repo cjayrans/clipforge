@@ -121,3 +121,24 @@ def test_a_renamed_campaign_is_not_rechecked_every_run(on: Settings, db: session
         assert len(s.scalars(select(CampaignRow)).all()) == 2  # the new name is its own row (as before)
         assert get_flag(s, recheck.version_flag(cid)) == str(CATALOGUE_VERSION)
         assert recheck.due(s) == []
+
+
+def test_a_recheck_that_stays_paused_sends_no_new_paused_alert(on: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-13: every re-check of a long-joined campaign sent "Joined X but it is PAUSED" again; the re-check's
+    result is in the discovery report instead."""
+    from clipforge.db import EventRow
+    from clipforge.review import alerts
+
+    sound = {"text": "Clip Danas Content", "category": "audio_requirements", "capability": "required_sound"}
+    _join(on, db, Fetcher(), extraction([*RULES["rules"], sound], channels=[]))
+
+    def paused_alerts() -> int:
+        with session_scope(db) as s:
+            return len(s.scalars(select(EventRow).where(EventRow.to_state == alerts.CAMPAIGN_PAUSED)).all())
+
+    assert paused_alerts() == 1  # the join itself still alerts
+    with session_scope(db) as s:
+        cid = s.scalars(select(CampaignRow)).one().id
+    out, _page = _recheck(on, db, cid, {**RULES, "rules": [*RULES["rules"], sound]})
+    assert "still PAUSED" in out
+    assert paused_alerts() == 1

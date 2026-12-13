@@ -71,13 +71,15 @@ def apply_brief(
     channels_hint: list[str] | None = None,
     now: datetime | None = None,
     allow_resume: bool = False,
+    alert_paused: bool = True,
     doc_render: Renderer | None = headless_text,
     http: httpx.Client | None = None,
     asset_fetcher: assets.Fetcher | None = None,
     root: Path | None = None,
 ) -> tuple[str, list[CampaignRule]]:
     """Check the full brief (with the documents it links), write and register the campaign. Returns (decision
-    joined|paused, rules). `allow_resume`: a PAUSED campaign whose rules now all pass becomes ACTIVE again."""
+    joined|paused, rules). `allow_resume`: a PAUSED campaign whose rules now all pass becomes ACTIVE again.
+    `alert_paused`: False for a re-check (its result is in the discovery report; no new "Joined ... PAUSED" alert)."""
     now = now or utcnow()
     root = root or project_root()
     full = Detail(
@@ -137,7 +139,7 @@ def apply_brief(
                 active=status is CampaignStatus.ACTIVE, rate_usd=best_rate(full, []),
                 budget_remaining_usd=lst.budget_left_usd, still_blocked=blocked, now=now,
             )  # fmt: skip
-        if status is CampaignStatus.PAUSED and (hard or not blocked):
+        if alert_paused and status is CampaignStatus.PAUSED and (hard or not blocked):
             shown = "; ".join(f"{r.verdict.value}: {r.text[:90]} ({r.why[:120]})" for r in hard[:4]) or why[:300]
             alerts.raise_alert(
                 s, alerts.CAMPAIGN_PAUSED, row.id,

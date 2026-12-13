@@ -129,7 +129,15 @@ def recheck_campaign(settings: Settings, factory: sessionmaker[Session], campaig
     with session_scope(factory) as s:
         pace.finish(s, action_id, "ok", f"brief {len(brief)} chars")
     decision, rules = apply_brief(
-        settings, factory, detail, brief, claude=claude, now=now, allow_resume=True, **(brief_kw or {})
+        settings,
+        factory,
+        detail,
+        brief,
+        claude=claude,
+        now=now,
+        allow_resume=True,
+        alert_paused=False,
+        **(brief_kw or {}),
     )
     from clipforge.discover.verdict import needs_operator
     from clipforge.schemas import RuleVerdict
