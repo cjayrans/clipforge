@@ -361,3 +361,21 @@ def test_chat_watch_alerts_once_an_hour_when_the_recorder_is_silent(
     )
     assert len(found) == 1
     assert "never run" in found[0].detail
+
+
+def test_chat_watch_does_not_alert_on_the_first_run_after_the_mac_slept(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, session: Session
+) -> None:
+    """2026-12-14: the Mac slept 12 hours (lid shut on battery); on wake the chat heartbeat was hours old only
+    because the chat service had been paused too. The first run after a gap gives it time to beat again."""
+    from clipforge.scheduler.worker import job_chat_watch
+
+    def chat_alerts() -> int:
+        stmt = select(EventRow).where(EventRow.entity == "alert", EventRow.to_state == "chat_stopped")
+        return len(list(session.scalars(stmt)))
+
+    job_chat_watch(make_ctx(settings, engine, notifier, FIRST_SLOT))
+    job_chat_watch(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(hours=12)))  # woke after 12 h
+    assert chat_alerts() == 0
+    job_chat_watch(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(hours=12, minutes=5)))
+    assert chat_alerts() == 1  # still silent 5 minutes after waking: a real stop

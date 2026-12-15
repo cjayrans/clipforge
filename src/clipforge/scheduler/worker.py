@@ -190,6 +190,8 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
 # --------------------------------------------------------------------------------------------------
 
 CHAT_STALE_S = 10 * 60
+CHAT_WATCH_TICK = "chat_watch_tick"
+CHAT_WAKE_GAP_S = 15 * 60  # chat_watch runs every 5 min; a longer gap is a host sleep (2026-12-14: alerts on wake)
 
 
 def job_campaign_discovery(ctx: WorkerContext) -> None:
@@ -242,10 +244,15 @@ def job_chat_watch(ctx: WorkerContext) -> None:
     """Every 5 min: alert (once an hour) when chat recording is on but the recorder's heartbeat is stale."""
     if not ctx.settings.app.chat.enabled:
         return
+    now = ctx.clock()
+    with session_scope(ctx.factory) as session:  # this job's own previous run: a long gap means the Mac slept
+        prev = get_flag(session, CHAT_WATCH_TICK)
+        set_flag(session, CHAT_WATCH_TICK, now.isoformat())
+    if prev is None or now - datetime.fromisoformat(prev) > timedelta(seconds=CHAT_WAKE_GAP_S):
+        return  # just started or woke up: the chat service was paused too; give it one run to beat again
     age = heartbeat.age_s(ctx.settings.heartbeat_dir, "chat")
     if age is not None and age < CHAT_STALE_S:
         return
-    now = ctx.clock()
     with session_scope(ctx.factory) as session:
         key = "chat_watch_alert"
         last = get_flag(session, key)
