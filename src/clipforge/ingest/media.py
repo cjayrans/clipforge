@@ -96,3 +96,69 @@ def parse_ffprobe(stdout: str) -> Probe:
 
 def probe(path: Path | str, runner: Runner = run) -> Probe:
     return parse_ffprobe(runner(ffprobe_args(path)))
+
+
+# A Twitch VOD saved by yt-dlp is a fragmented MP4: one moof+mdat pair per 2-second segment (2026-12-14: 218,689 of
+# them in a 22 GB, 6.4 h file). Every ffprobe/ffmpeg open walks them all (about 2 minutes per open through the Docker
+# volume), so each render timed out on its probe. `defragment` rewrites it once as a plain MP4 (one index).
+FRAGMENT_SCAN_BOXES = 64
+
+
+def is_fragmented_mp4(path: Path | str) -> bool:
+    """True when the file's top-level MP4 boxes include a `moof` within the first FRAGMENT_SCAN_BOXES boxes. Reads
+    only box headers (seeks past each box); False for anything that is not an MP4/MOV."""
+    import struct
+
+    p = Path(path)
+    try:
+        size = p.stat().st_size
+        with open(p, "rb") as fh:
+            pos = 0
+            for _ in range(FRAGMENT_SCAN_BOXES):
+                if pos + 8 > size:
+                    return False
+                fh.seek(pos)
+                head = fh.read(16)
+                if len(head) < 8:
+                    return False
+                length, kind = struct.unpack(">I4s", head[:8])
+                if kind == b"moof":
+                    return True
+                if pos == 0 and kind != b"ftyp":
+                    return False
+                if length == 1:
+                    if len(head) < 16:
+                        return False
+                    length = struct.unpack(">Q", head[8:16])[0]
+                elif length == 0:
+                    return False  # the last box runs to the end of the file
+                if length < 8:
+                    return False
+                pos += length
+    except OSError:
+        return False
+    return False
+
+
+def defragment_args(src: Path | str, dest: Path | str) -> list[str]:
+    """Copy (no re-encode) the video and audio into a plain MP4; data streams (Twitch timed metadata) are dropped."""
+    return ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(src), "-map", "0:v", "-map", "0:a?", "-dn",
+            "-c", "copy", "-f", "mp4", str(dest)]  # fmt: skip
+
+
+def defragment(path: Path, runner: Runner = run, *, min_free_gb: float = 0.0) -> bool:
+    """Rewrite a fragmented MP4 in place as a plain MP4 (atomic replace). Returns True when rewritten; False when it
+    was not fragmented or there is not enough free disk for the copy (the file is kept as it is)."""
+    if not is_fragmented_mp4(path):
+        return False
+    from clipforge.ingest import disk
+
+    if disk.free_bytes(path.parent) < path.stat().st_size + min_free_gb * disk.GB:
+        return False
+    tmp = path.with_name(path.stem + ".defrag" + path.suffix)
+    try:
+        runner(defragment_args(path, tmp))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True

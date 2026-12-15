@@ -265,6 +265,12 @@ def download_source(
             raise
         raise DownloadError(str(exc)) from exc
 
+    try:  # a fragmented MP4 (Twitch VODs) makes every later probe and cut slow: rewrite it once as a plain MP4
+        if media.defragment(path, runner, min_free_gb=settings.app.min_free_gb):
+            digest = media.sha256_file(path)
+    except media.MediaToolError as exc:  # the original file is kept and still works, only slower
+        log.warning("source %s: could not rewrite the fragmented MP4: %s", source.id, exc)
+
     return _finish(session, source, path, digest, runner)
 
 

@@ -15,7 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-PROBE_TIMEOUT_S = 60
+PROBE_TIMEOUT_S = 300  # 2026-12-14: 60 s was too short for a long VOD on the Docker volume
 
 
 class ProbeError(RuntimeError):
