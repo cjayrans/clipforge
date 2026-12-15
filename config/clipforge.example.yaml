@@ -96,7 +96,7 @@ transcribe:                  # optional; these are the defaults
 
 retention:
   source_days_after_terminal: 7
-  clip_days: 30
+  clip_days: 7                 # rendered clips deleted 7 days after their last change unless still awaiting review or publishing (2026-12-14)
   backups_keep: 14
 
 # --- finder-v3 -------------------------------------------------------------------------------------------------------

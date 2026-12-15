@@ -158,3 +158,40 @@ def test_purge_if_done_leaves_failed_and_in_flight_sources(
         src = _media_source(factory, settings, status=status)
         assert purge_if_done(session, settings, src.id) is False
         assert Path(src.local_path or "").exists()
+
+
+def _render(settings: Settings, name: str) -> list[Path]:
+    folder = settings.media_dir / "clips" / "camp" / "gaming-1" / f"r{name}"
+    folder.mkdir(parents=True, exist_ok=True)
+    files = [folder / f"{name}{ext}" for ext in (".mp4", ".preview.mp4", ".ass", ".manifest.json")]
+    for f in files:
+        f.write_bytes(b"x")
+    return files
+
+
+def test_rendered_clip_files_are_deleted_after_clip_days_unless_the_clip_is_still_in_play(
+    session: Session, settings: Settings, factory: Factory
+) -> None:
+    """2026-12-14: `retention.clip_days` existed but nothing deleted rendered clips."""
+    from clipforge.ingest.purge import purge_clip_files
+
+    done_files = _render(settings, "clip_1")
+    waiting_files = _render(settings, "clip_2")
+    orphan_files = _render(settings, "clip_3")  # a re-render's old files: no clip row points at them
+    src = _media_source(factory, settings)
+    done = factory.clip(factory.candidate(src), path=str(done_files[0]))
+    transition(session, done, ClipState.PENDING_REVIEW)
+    transition(session, done, ClipState.REJECTED, actor="operator")
+    waiting = factory.clip(factory.candidate(src), path=str(waiting_files[0]))
+    transition(session, waiting, ClipState.PENDING_REVIEW)
+    days = settings.app.retention.clip_days
+
+    assert purge_clip_files(session, settings, now=_later(days - 1)) == 0
+    assert all(f.exists() for f in done_files + waiting_files + orphan_files)
+
+    assert purge_clip_files(session, settings, now=_later(days + 1)) == 8
+    assert not any(f.exists() for f in done_files + orphan_files)
+    assert not done_files[0].parent.exists()  # empty folder removed
+    assert all(f.exists() for f in waiting_files)  # still awaiting review
+    assert (settings.media_dir / "clips").is_dir()
+    assert purge_clip_files(session, settings, now=_later(days + 2)) == 0  # idempotent

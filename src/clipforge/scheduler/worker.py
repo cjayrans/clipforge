@@ -147,6 +147,10 @@ def job_purge_sources(ctx: WorkerContext) -> None:
         return
     with session_scope(ctx.factory) as session:
         purge(session, ctx.settings)
+    purge_clips = resolve_optional("clipforge.ingest.purge", "purge_clip_files")
+    if purge_clips is not None:  # rendered clips past retention.clip_days (2026-12-14)
+        with session_scope(ctx.factory) as session:
+            purge_clips(session, ctx.settings, now=ctx.clock())
     from clipforge.chat.link import purge_old_chat
 
     purge_old_chat(ctx.factory, ctx.settings, now=ctx.clock())

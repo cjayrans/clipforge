@@ -22,6 +22,7 @@ backstop for them.
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -132,3 +133,40 @@ def purge_sources(session: Session, settings: Settings, *, now: datetime | None 
         if _delete(session, settings, source, now, f"{keep.days} days after the last decision"):
             purged.append(source.id)
     return purged
+
+
+ACTIVE_CLIP_STATES: frozenset[ClipState] = frozenset(ClipState) - TERMINAL
+
+
+def purge_clip_files(session: Session, settings: Settings, *, now: datetime | None = None) -> int:
+    """Delete rendered clip files (`media/clips/**`: .mp4, .preview.mp4, .ass, .manifest.json) not modified for
+    `retention.clip_days`, unless they belong to a clip still in play (rendered, approved, scheduled: awaiting
+    review or publishing). Published, rejected, expired and QA-failed clips are done with; leftovers of re-renders
+    and failed renders have no clip at all. Empty folders are removed. Returns the number of files deleted.
+    (2026-12-14: the setting existed but nothing enforced it; 147 files since 24 Nov.)"""
+    now = now or utcnow()
+    root = settings.media_dir / "clips"
+    if not root.is_dir():
+        return 0
+    cutoff = (now - timedelta(days=settings.app.retention.clip_days)).timestamp()
+    in_play = {
+        Path(p).with_suffix("").resolve()
+        for p in session.scalars(select(ClipRow.path).where(ClipRow.state.in_(list(ACTIVE_CLIP_STATES))))
+    }
+    deleted = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.stat().st_mtime > cutoff:
+            continue
+        stem = path.resolve()
+        while stem.suffix:  # clip_5.preview.mp4 / clip_5.manifest.json -> clip_5
+            stem = stem.with_suffix("")
+        if stem in in_play:
+            continue
+        path.unlink(missing_ok=True)
+        deleted += 1
+    for folder in sorted((d for d in root.rglob("*") if d.is_dir()), key=lambda d: len(d.parts), reverse=True):
+        with suppress(OSError):
+            folder.rmdir()  # only when empty
+    if deleted:
+        log.info("deleted %d rendered clip file(s) older than %d days", deleted, settings.app.retention.clip_days)
+    return deleted

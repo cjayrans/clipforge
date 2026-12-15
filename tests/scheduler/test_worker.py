@@ -243,11 +243,12 @@ def test_pipeline_and_purge_are_called_when_they_exist(
     monkeypatch.setattr(pipeline, "run_once", lambda s: calls.append(("run_once", (s,))), raising=False)
     fake = types.ModuleType("clipforge.ingest.purge")
     fake.purge_sources = lambda session, s: calls.append(("purge", (type(session).__name__, s)))  # type: ignore[attr-defined]
+    fake.purge_clip_files = lambda session, s, now: calls.append(("clips", (type(session).__name__, s)))  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "clipforge.ingest.purge", fake)
     ctx = make_ctx(settings, engine, notifier)
     worker.job_nightly_pipeline(ctx)
     worker.job_purge_sources(ctx)
-    assert calls == [("run_once", (settings,)), ("purge", ("Session", settings))]
+    assert calls == [("run_once", (settings,)), ("purge", ("Session", settings)), ("clips", ("Session", settings))]
 
 
 # --- jobs, end to end ----------------------------------------------------------
