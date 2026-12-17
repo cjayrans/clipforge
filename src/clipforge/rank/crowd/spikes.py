@@ -52,9 +52,11 @@ class ChatSpike:
     baseline: float
     bins: list[float] = field(default_factory=list)
 
-    def strength(self, full_z: float) -> float:
-        """0..1 chat component of the crowd score (`full_z` and stronger = 1)."""
-        return 0.0 if self.z <= 0 else min(1.0, self.z / full_z)
+    def strength(self, min_z: float, full_z: float) -> float:
+        """0..1 chat component of the crowd score: 0 at `min_z` (a spike that barely counts), 1 at `full_z`."""
+        if full_z <= min_z:
+            return 1.0 if self.z >= full_z else 0.0
+        return min(1.0, max(0.0, (self.z - min_z) / (full_z - min_z)))
 
     def evidence(self) -> str:
         parts = [

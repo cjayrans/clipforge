@@ -144,7 +144,9 @@ def notifier_from_settings(settings: Settings) -> Notifier:
     chat_id = settings.secrets.telegram_owner_chat_id
     if token is None or chat_id is None:
         return NullNotifier()
-    return TelegramNotifier(token.get_secret_value(), chat_id)
+    from clipforge.review.chatlog import RecordingNotifier  # lazy: chatlog imports this module
+
+    return RecordingNotifier(TelegramNotifier(token.get_secret_value(), chat_id), settings)  # the chat log, 2026-12-17
 
 
 def run_sync[T](coro: Coroutine[Any, Any, T]) -> T:

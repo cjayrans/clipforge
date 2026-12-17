@@ -94,6 +94,13 @@ the diff, and a PR is open against `main` with a summary of verified external fa
 - [x] P2.2 `pipeline.py`: nightly orchestration with per-stage error isolation, early stop at candidate target,
       spend-cap pause.
 - [x] P2.3 Wire bot New hook / Shorter to rank + render.
+- [x] P2.3a Better moment button (PRD F27, 2026-12-16): reject a weak clip and render a different moment of the
+      same VOD (stored candidate first, else a re-search skipping every shown window).
+- [x] P2.3b Troubleshooting from Telegram (2026-12-17): chat log, read-only tool loop, self-started diagnosis,
+      rerun / restart actions; morning summary counts only new clips; host DB guard and disk I/O self-restart.
+- [x] P2.3c Finder v4 (2026-12-16/17): crowd 0.6 / Gemini 0.4, Gemini alone for skim moments (no crowd data),
+      donation/TTS skip rule, off-game excluded before the cap, the cut must hold the crowd mark, why-line in the
+      preview, `cf report picks`, `cf source crowd-replay`.
 - [x] P2.4 End-to-end test (PRD §7.2) fully mocked.
 - [x] P2.5 Remove every `xfail` in `tests/compliance/`; all pass.
 - [x] P2.6 Make targets work end to end; `make up` runs both services healthy.

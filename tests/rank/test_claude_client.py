@@ -246,3 +246,70 @@ def test_other_bad_requests_are_not_out_of_credit(client, fake, ledger):
     assert not is_out_of_credit(exc.value)
     with session_scope(ledger) as s:
         assert s.scalars(select(EventRow).where(EventRow.entity == "alert")).all() == []
+
+
+# --- tool loop (Ask Clipforge investigates, 2026-12-17) -----------------------------------------------------------
+
+TOOLS = [{"name": "jobs", "description": "d", "strict": True, "input_schema": strict_object({})}]
+
+
+def call_loop(client: ClaudeClient, run_tool, **kw):
+    return client.tool_loop(
+        model="claude-sonnet-5-5", system="sys", messages=[{"role": "user", "content": "why?"}], tools=TOOLS,
+        run_tool=run_tool, schema=SCHEMA, service="assistant", **kw,
+    )  # fmt: skip
+
+
+def test_tool_loop_runs_tools_and_feeds_results_back(client, fake):
+    fake.add(tool_use("jobs", {}, model="claude-sonnet-5-5"), json_text({"x": 3}))
+    seen: list[tuple[str, dict]] = []
+
+    def run(name, args):
+        seen.append((name, args))
+        return "nightly_pipeline: FAILED"
+
+    result = call_loop(client, run)
+    assert result.data == {"x": 3}
+    assert result.extra["tool_calls"] == ["jobs"]
+    assert seen == [("jobs", {})]
+    first, second = fake.requests
+    assert first["tool_choice"] == {"type": "auto"}
+    assert first["output_config"]["format"]["type"] == "json_schema"  # tools and structured output together
+    assistant_turn, results = second["messages"][1], second["messages"][2]
+    assert assistant_turn["role"] == "assistant"
+    assert assistant_turn["content"][0]["type"] == "tool_use"  # the assistant's content goes back unchanged
+    assert results["content"] == [
+        {"type": "tool_result", "tool_use_id": "toolu_test", "content": "nightly_pipeline: FAILED", "is_error": False}
+    ]
+    with session_scope_rows(client) as rows:
+        assert {r.service for r in rows} == {"assistant"}
+        assert len(rows) == 4  # two calls, input + output each
+
+
+def test_tool_loop_reports_tool_errors_and_stops_at_the_round_limit(client, fake):
+    fake.add(tool_use("jobs", {}, model="claude-sonnet-5-5"), json_text({"x": 1}))
+
+    def boom(_name, _args):
+        raise ValueError("no file")
+
+    result = call_loop(client, boom, max_rounds=1)
+    assert result.data == {"x": 1}
+    second = fake.requests[1]
+    err = second["messages"][2]["content"][0]
+    assert err["is_error"] is True
+    assert "no file" in err["content"]
+    assert second["tool_choice"] == {"type": "none"}  # last round: answer now
+    assert len(fake.requests) == 2
+
+
+def session_scope_rows(client: ClaudeClient):
+    from contextlib import contextmanager
+
+    from clipforge.db import session_scope
+
+    @contextmanager
+    def rows():
+        with session_scope(client.ledger) as s:
+            yield list(s.scalars(select(CostRow)))
+
+    return rows()

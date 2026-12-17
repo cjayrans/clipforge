@@ -3,7 +3,8 @@
 
 Gates, in order: `skip_rules` (a skip flag whose profile rule is `reject` drops it, `penalize` multiplies the score);
 `content` (Gemini must see a trigger and a payoff); `window` (rank/crowd/window.py: open on the trigger, end 1.5 s
-after the payoff, at most 45 s, tightest self-contained span or drop). The watched score is the profile-weighted
+after the payoff, at most 45 s, tightest self-contained span or drop; for a crowd candidate the cut must also hold
+at least `MIN_MARK_OVERLAP` of the marked moment). The watched score is the profile-weighted
 rubric (0-100) x penalties (`watch.stranger_penalty` when a stranger would not get it within 2 s). Review flags never
 drop a moment; the Telegram preview asks the operator to check it.
 
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 from clipforge import costs
 from clipforge.ingest import watchdog
 from clipforge.rank.catalogue import catalogue_values
-from clipforge.rank.crowd.crowd import CrowdCandidate
+from clipforge.rank.crowd.crowd import CrowdCandidate, overlaps
 from clipforge.rank.crowd.gemini_client import CallStats, GeminiClient, GeminiError, GeminiResult, VideoInput
 from clipforge.rank.crowd.media import CutTimeout, MediaError, Runner, cut, window_bounds
 from clipforge.rank.crowd.window import Cut, Drop, decide_cut
@@ -39,6 +40,9 @@ log = logging.getLogger(__name__)
 
 PROMPT_NAME = "watch_moment"
 TEXT_MAX = 300
+# The cut must hold the moment the crowd marked (at least this share of the shorter of cut and mark), or Gemini has
+# picked something else in the context around it (2026-12-16). Skim candidates have no crowd mark.
+MIN_MARK_OVERLAP = 0.25
 
 
 class WatchVerdict(BaseModel):
@@ -349,6 +353,12 @@ def _watch(
     )  # fmt: skip
     if isinstance(decision, Drop):
         w.dropped = f"window: {decision.reason}"
+        return w
+    if cand.origin != "skim" and overlaps((decision.start_s, decision.end_s), cand.span) < MIN_MARK_OVERLAP:
+        w.dropped = (
+            f"window: cut misses the crowd moment ({decision.start_s:.0f}-{decision.end_s:.0f}s vs "
+            f"{cand.start_s:.0f}-{cand.end_s:.0f}s)"
+        )
         return w
     w.cut = decision
     w.watched_score = score

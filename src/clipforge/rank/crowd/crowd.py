@@ -1,9 +1,16 @@
 """Crowd candidates: viewer clips and chat spikes merged by overlap (pure).
 
-Crowd score (0-100) = 100 x (1 - (1 - clips) x (1 - chat)), where `clips` is the strongest overlapping viewer clip's
-log(1 + views) relative to this VOD's most viewed clip (more clips of one moment add up, capped at 1), and `chat` is
-the strongest spike's z-score relative to `crowd.chat_full_z`. Either signal alone can carry a moment; both together
-score highest. Scores are relative to the VOD (its best crowd moment is near 100).
+Crowd score (0-100) = 100 x (1 - (1 - clips) x (1 - chat)).
+
+- `clips`: the strongest overlapping viewer clip's views relative to this VOD's most viewed clip, raised to
+  `crowd.clip_view_exponent` (0.5: a clip with a quarter of the top views is 0.5, one with 1% is 0.1). More clips of
+  one moment add a quarter of their own strength each; capped at 1. Clips under `crowd.clip_min_views` never count.
+- `chat`: the strongest spike's z-score from `crowd.chat_min_z` (0) to `crowd.chat_full_z` (1), linear, so a spike
+  that barely counts as one adds almost nothing.
+
+Either signal alone can carry a moment; both together score highest. The bar is the whole stream: the top view count
+comes from every clip of the VOD, also clips outside the parts the campaign can use (2026-12-16: a weak crowd moment
+must never score as if it were strong).
 """
 
 from __future__ import annotations
@@ -53,24 +60,35 @@ class CrowdCandidate:
         return "; ".join(parts) or "none"
 
 
-def _clip_strength(clips: Sequence[ViewerClip], top_weight: float) -> float:
-    if not clips or top_weight <= 0:
+def clip_strength(clips: Sequence[ViewerClip], *, top_views: int, exponent: float) -> float:
+    """0..1 viewer-clip component: (views / top_views) ** exponent of the strongest clip, plus a quarter of each other
+    clip's strength (more people clipped the same moment), capped at 1."""
+    if not clips or top_views <= 0:
         return 0.0
-    rel = sorted((c.weight / top_weight for c in clips), reverse=True)
-    total = rel[0] + 0.25 * sum(rel[1:])  # extra clips of the same moment add a little
-    return min(1.0, total)
+    rel = sorted((float(min(1.0, max(c.views, 0) / top_views) ** exponent) for c in clips), reverse=True)
+    return min(1.0, rel[0] + 0.25 * sum(rel[1:]))
 
 
-def crowd_score(clips: Sequence[ViewerClip], spikes: Sequence[ChatSpike], *, top_weight: float, full_z: float) -> float:
-    c = _clip_strength(clips, top_weight)
-    s = max((sp.strength(full_z) for sp in spikes), default=0.0)
+def crowd_score(
+    clips: Sequence[ViewerClip], spikes: Sequence[ChatSpike], *, top_views: int, rules: CrowdRules
+) -> float:
+    c = clip_strength(clips, top_views=top_views, exponent=rules.clip_view_exponent)
+    s = max((sp.strength(rules.chat_min_z, rules.chat_full_z) for sp in spikes), default=0.0)
     return round(100.0 * (1.0 - (1.0 - c) * (1.0 - s)), 1)
 
 
 def merge_crowd(
-    clips: Sequence[ViewerClip], spikes: Sequence[ChatSpike], rules: CrowdRules, *, duration_s: float
+    clips: Sequence[ViewerClip],
+    spikes: Sequence[ChatSpike],
+    rules: CrowdRules,
+    *,
+    duration_s: float,
+    exclude: Sequence[tuple[float, float]] = (),
+    cap: bool = True,
 ) -> list[CrowdCandidate]:
-    """One candidate per moment the crowd marked, strongest first, at most `rules.max_candidates`."""
+    """One candidate per moment the crowd marked, strongest first, at most `rules.max_candidates`. Moments touching an
+    `exclude` span (off-game, footage already used) are left out BEFORE the cap, so they never take a slot; the score
+    is still relative to every clip of the VOD. `cap=False` returns every moment (for counting)."""
     items: list[tuple[float, float, ViewerClip | None, ChatSpike | None]] = [
         (c.start_s, c.end_s, c, None) for c in clips
     ] + [(s.start_s, s.end_s, None, s) for s in spikes]
@@ -91,14 +109,18 @@ def merge_crowd(
             cur.clips.append(clip)
         if spike is not None:
             cur.spikes.append(spike)
-    top_weight = max((c.weight for c in clips), default=0.0)
+    top_views = max((c.views for c in clips), default=0)
     for cand in merged:
         cand.start_s = max(0.0, cand.start_s)
         cand.end_s = min(duration_s, cand.end_s) if duration_s > 0 else cand.end_s
-        cand.score = crowd_score(cand.clips, cand.spikes, top_weight=top_weight, full_z=rules.chat_full_z)
-    merged = [c for c in merged if c.end_s > c.start_s]
+        cand.score = crowd_score(cand.clips, cand.spikes, top_views=top_views, rules=rules)
+    merged = [c for c in merged if c.end_s > c.start_s and not touches(c.span, exclude)]
     merged.sort(key=lambda c: (-c.score, c.start_s))
-    return merged[: rules.max_candidates]
+    return merged[: rules.max_candidates] if cap else merged
+
+
+def touches(span: tuple[float, float], exclude: Sequence[tuple[float, float]]) -> bool:
+    return any(overlaps(span, e) > 0 for e in exclude)
 
 
 def overlaps(a: tuple[float, float], b: tuple[float, float]) -> float:

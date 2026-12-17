@@ -51,7 +51,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -87,7 +87,7 @@ from clipforge.ingest.download import DownloadError, GDriveClient, download_sour
 from clipforge.ingest.inbox import scan_inbox
 from clipforge.ingest.models import clip_windows, facecam_from_row, set_source_status, store_facecam
 from clipforge.ingest.purge import purge_if_done
-from clipforge.ingest.twitch_helix import HelixClient, HelixError
+from clipforge.ingest.twitch_helix import HelixClient
 from clipforge.publish.dispatcher import expire_campaign_clips, release_clip
 from clipforge.publish.queries import campaign_model, lineage
 from clipforge.qa.checks import FaceCheckFn, default_face_check, qa_clip
@@ -95,7 +95,6 @@ from clipforge.qa.preview import TELEGRAM_VIDEO_LIMIT_BYTES, preview_for_telegra
 from clipforge.qa.probe import ProbeError, ProbeResult, probe
 from clipforge.rank.claude_client import ClaudeClient, RankError
 from clipforge.rank.copy import RankResult, rank_source, write_copy
-from clipforge.rank.crowd import games as crowd_games
 from clipforge.rank.crowd import inputs as crowd_inputs
 from clipforge.rank.crowd.finder import find_moments
 from clipforge.rank.crowd.gemini_client import GeminiClient, GeminiError
@@ -113,7 +112,7 @@ from clipforge.render.clip import ClipRequest, render_candidate
 from clipforge.render.encode import RenderError
 from clipforge.render.facecam import FacecamDetection, FacecamSpec, default_detect
 from clipforge.review import alerts
-from clipforge.review.service import ReviewHooks, get_flag, set_flag
+from clipforge.review.service import ReviewHooks, StaleAction, get_flag, reject_clip, set_flag
 from clipforge.schemas import (
     Campaign,
     CampaignStatus,
@@ -124,6 +123,7 @@ from clipforge.schemas import (
     Platform,
     QACheck,
     QAReport,
+    RejectReason,
     RenderManifest,
     SourceStatus,
     Transcript,
@@ -165,6 +165,10 @@ MomentSignalsFn = Callable[[Path, SignalRules], MediaSignals]
 
 
 LAST_NIGHT_FLAG = "last_night_campaigns"
+# Set while the nightly run ranks and renders. Gemini's in-flight spend is counted per process, so the bot's Better
+# moment must not re-search a stream meanwhile (COMPLIANCE #17). Older than NIGHT_RUNNING_STALE = a crashed run.
+NIGHT_RUNNING_FLAG = "nightly_running"
+NIGHT_RUNNING_STALE = timedelta(hours=6)
 NO_NEW_FOOTAGE_TEXT = "No new footage tonight"
 
 
@@ -293,6 +297,18 @@ def used_windows(session: Session, source_id: int) -> list[tuple[float, float]]:
         select(CandidateRow.start_s, CandidateRow.end_s)
         .join(ClipRow, ClipRow.candidate_id == CandidateRow.id)
         .where(CandidateRow.source_id == source_id, ClipRow.state.in_(USED_CLIP_STATES))
+        .distinct()
+    ).all()
+    return [(a, b) for a, b in rows]
+
+
+def shown_windows(session: Session, source_id: int) -> list[tuple[float, float]]:
+    """Footage ranges of this source the operator has already been shown: every candidate rendered to a clip, in any
+    state (rejected included). Better moment never offers a window overlapping one of them."""
+    rows = session.execute(
+        select(CandidateRow.start_s, CandidateRow.end_s)
+        .join(ClipRow, ClipRow.candidate_id == CandidateRow.id)
+        .where(CandidateRow.source_id == source_id)
         .distinct()
     ).all()
     return [(a, b) for a, b in rows]
@@ -623,6 +639,8 @@ class Pipeline:
             self._isolated("purge", "done sources", self._purge_done)
             self._finish()
             return self.report
+        with session_scope(self.factory) as s:  # Better moment does not search a stream again meanwhile (inv. 17)
+            set_flag(s, NIGHT_RUNNING_FLAG, self.deps.clock().isoformat())
         try:
             night_started = watchdog.CLOCK.now()
             for source_id in queue:  # Phase A: rank every source of the night first
@@ -640,6 +658,11 @@ class Pipeline:
         except costs.AnthropicOutOfCredit as exc:  # alerted once by the client; work waits for the next night
             self.report.no_credit = True
             self._problem(f"stopped: {exc}")
+        finally:
+            with session_scope(self.factory) as s:
+                flag = s.get(FlagRow, NIGHT_RUNNING_FLAG)
+                if flag is not None:
+                    s.delete(flag)
         self._isolated("purge", "done sources", self._purge_done)
         self._finish()
         return self.report
@@ -843,7 +866,9 @@ class Pipeline:
         if failure is not None:
             raise _StageFailed(f"transcribe: {failure}")
 
-    def _rank(self, source_id: int) -> None:
+    def _rank(self, source_id: int, extra_exclude: Sequence[tuple[float, float]] = (), *, rerank: bool = False) -> None:
+        """Rank one source into CANDIDATE rows. `rerank` (Better moment): search an already ranked source again,
+        skipping `extra_exclude` too; the source's status is left as it is and an empty result is the caller's."""
         with session_scope(self.factory) as s:
             src = s.get(SourceRow, source_id)
             assert src is not None
@@ -853,7 +878,7 @@ class Pipeline:
             transcript = _latest_transcript(s, source_id)
             fewshots = load_fewshots(s)
             local_path = Path(src.local_path) if src.local_path else None
-            used = used_windows(s, source_id)
+            used = [*used_windows(s, source_id), *extra_exclude]
         profile: MomentProfile | None = None
         if campaign.moment_profile is not None:
             try:
@@ -919,9 +944,12 @@ class Pipeline:
                 record_event(
                     s, "candidate", row.id, None, ClipState.CANDIDATE.value, detail=f"{what}, {row.hook or row.reasons}"
                 )
-            set_source_status(s, src, SourceStatus.RANKED, detail=result.detail()[:1000])
-            if not result.candidates:
-                alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id} produced no candidates")
+            if rerank:
+                record_event(s, "source", source_id, None, None, detail=f"re-ranked: {result.detail()}"[:1000])
+            else:
+                set_source_status(s, src, SourceStatus.RANKED, detail=result.detail()[:1000])
+                if not result.candidates:
+                    alerts.raise_alert(s, alerts.RANK_EMPTY, source_id, f"source {source_id} produced no candidates")
         self.report.ranked += 1
         self.report.candidates_created += len(result.candidates)
 
@@ -960,7 +988,7 @@ class Pipeline:
                 timeline = list(chat_row.games_json or []) if chat_row is not None else []
         exclude = list(used)
         if campaign.twitch_game:  # streamers by game: never a moment outside the campaign's game
-            off, how = self._off_game(campaign.twitch_game, helix, inputs, timeline, duration)
+            off, how = crowd_inputs.off_game_for(campaign.twitch_game, helix, inputs, timeline, duration)
             inputs.notes.append(how)
             if off is None:
                 raise _StageFailed(f"rank: {how}")
@@ -980,29 +1008,6 @@ class Pipeline:
                     s, alerts.RANK_EMPTY, source_id, f"source {source_id}: Gemini stopped early: {run.stopped}"[:1000]
                 )
         return result
-
-    @staticmethod
-    def _off_game(
-        game: str,
-        helix: HelixClient | None,
-        inputs: crowd_inputs.CrowdInputs,
-        timeline: list[Any],
-        duration: float,
-    ) -> tuple[list[tuple[float, float]] | None, str]:
-        """Spans of the VOD outside `game`, or None when none of it was the game (or nothing says which)."""
-        game_id = None
-        if not timeline and helix is not None:
-            try:
-                game_id = helix.game_id(game)
-            except HelixError as exc:
-                return None, f"{game}: category lookup failed ({exc})"
-        origin = inputs.vod.created_at.timestamp() if inputs.vod is not None else None
-        spans, how = crowd_games.game_spans(
-            game=game, game_id=game_id, duration_s=duration, timeline=timeline, origin_ts=origin, clips=inputs.clips
-        )
-        if not spans:
-            return None, how
-        return crowd_games.off_game(spans, duration), how
 
     def _rank_moments(
         self,
@@ -1518,6 +1523,7 @@ class ReviewHookRunner:
         self.deps = deps or PipelineDeps()
         self.busy: set[int] = set()
         self.tasks: set[asyncio.Task[None]] = set()
+        self._better_lock = asyncio.Lock()
 
     async def new_hook(self, clip_id: int) -> str:
         return await self._start(clip_id, "new_hook")
@@ -1537,11 +1543,37 @@ class ReviewHookRunner:
         except BaseException:
             self.busy.discard(clip_id)
             raise
-        task = asyncio.create_task(self._finish(job))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        self._spawn(self._finish(job))
         what = "new text on screen" if kind == "new_hook" else "a shorter version"
         return f"Making {what}. The new video comes here in a few minutes; use the buttons on that one."
+
+    async def better_moment(self, clip_id: int, stamp: int) -> str:
+        """Reject the clip now (so it can't be approved meanwhile), then find and render a different moment in the
+        background. Jobs run one at a time, so two taps on clips of one VOD never pick the same moment."""
+        try:
+            job = await asyncio.to_thread(
+                begin_better_moment, self.settings, self.factory, clip_id, stamp, self.deps.clock()
+            )
+        except RerenderRefused as exc:
+            return str(exc)
+        self._spawn(self._finish_better(job))
+        return (
+            f"Rejected clip {clip_id}. Finding a different moment in the same stream; the new video comes here in a "
+            "few minutes (longer if the stream has to be searched again)."
+        )
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _finish_better(self, job: BetterMomentJob) -> None:
+        async with self._better_lock:
+            try:
+                message = await asyncio.to_thread(finish_better_moment, self.settings, self.factory, job, self.deps)
+                log.info("%s", message)
+            except Exception:
+                log.exception("better moment for clip %s failed", job.clip_id)
 
     async def _finish(self, job: RerenderJob) -> None:
         try:
@@ -1558,7 +1590,144 @@ def make_review_hooks(
 ) -> ReviewHooks:
     """The New hook / Shorter callbacks `cf bot` uses (P2.3)."""
     runner = ReviewHookRunner(settings, factory, deps)
-    return ReviewHooks(new_hook=runner.new_hook, shorter=runner.shorter)
+    return ReviewHooks(new_hook=runner.new_hook, shorter=runner.shorter, better_moment=runner.better_moment)
+
+
+# --------------------------------------------------------------------------------------------------
+# Better moment (bot button): reject a weak clip and render a different moment of the same VOD
+# --------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BetterMomentJob:
+    clip_id: int
+    source_id: int
+
+
+class _NoBetterMoment(Exception):
+    """Better moment found or rendered nothing; the message is plain words for the operator."""
+
+
+def begin_better_moment(
+    settings: Settings, factory: sessionmaker[Session], clip_id: int, stamp: int, now: datetime
+) -> BetterMomentJob:
+    """Check that a different moment can be made at all, then reject the clip (reason boring) with the stamp of the
+    preview the operator watched. Nothing is rejected when the check fails."""
+    with session_scope(factory) as s:
+        clip = s.get(ClipRow, clip_id)
+        if clip is None:
+            raise RerenderRefused(f"Clip {clip_id} no longer exists.")
+        lin = lineage(s, clip)
+        campaign = campaign_model(lin.campaign)
+        if campaign.status is not CampaignStatus.ACTIVE:
+            raise RerenderRefused(f"Campaign {campaign.name!r} is {campaign.status.value}; nothing new is clipped.")
+        src = lin.source
+        if not src.local_path or not Path(src.local_path).is_file():
+            raise RerenderRefused(
+                f"The stream behind clip {clip_id} is no longer on disk, so there is no other moment to take. "
+                "Clip unchanged."
+            )
+        if costs.is_paused(s) is not None:
+            raise RerenderRefused(f"AI spending is paused, so no new clip can be made. Clip {clip_id} is unchanged.")
+        if _best_unshown_in(s, src.id) is None and _night_running(s, now):
+            raise RerenderRefused(
+                "The nightly run is busy and this stream has no other moment ready, so it can't be searched again "
+                f"now. Clip {clip_id} is unchanged; try again after the run."
+            )
+        try:
+            reject_clip(s, clip_id, RejectReason.BORING, stamp=stamp, now=now)
+        except StaleAction as exc:
+            raise RerenderRefused(f"Clip {clip_id}: {exc}.") from exc
+        record_event(s, "clip", clip_id, None, None, actor="operator", detail="better moment requested")
+        return BetterMomentJob(clip_id=clip_id, source_id=src.id)
+
+
+def _best_unshown_in(session: Session, source_id: int) -> int | None:
+    """The highest-scoring unrendered candidate of the source that shares no footage with anything shown."""
+    shown = shown_windows(session, source_id)
+    rows = session.scalars(
+        select(CandidateRow)
+        .where(CandidateRow.source_id == source_id, CandidateRow.state == ClipState.CANDIDATE)
+        .order_by(CandidateRow.score.desc(), CandidateRow.id)
+    ).all()
+    for row in rows:
+        if not overlaps_any((row.start_s, row.end_s), shown):
+            return row.id
+    return None
+
+
+def _best_unshown(factory: sessionmaker[Session], source_id: int) -> int | None:
+    with session_scope(factory) as s:
+        return _best_unshown_in(s, source_id)
+
+
+def _night_running(session: Session, now: datetime) -> bool:
+    """The nightly run holds Gemini (COMPLIANCE #17: its in-flight spend is counted per process only)."""
+    started = get_flag(session, NIGHT_RUNNING_FLAG)
+    return started is not None and now - datetime.fromisoformat(started) < NIGHT_RUNNING_STALE
+
+
+def finish_better_moment(
+    settings: Settings, factory: sessionmaker[Session], job: BetterMomentJob, deps: PipelineDeps | None = None
+) -> str:
+    """The best stored moment not shown yet; if none, search the VOD again (Gemini/Claude, within the per-source
+    cap) skipping every shown window. Render it like the nightly run: copy, render, QA, then PENDING_REVIEW, where
+    it needs its own Approve (COMPLIANCE #5). Any failure is alerted in plain words; the old clip stays rejected."""
+    deps = deps or PipelineDeps()
+    pipe = Pipeline(settings, factory, deps)
+    try:
+        with session_scope(factory) as s:  # the job may have waited: check again before any paid call (inv. 13)
+            src = s.get(SourceRow, job.source_id)
+            camp = s.get(CampaignRow, src.campaign_id) if src is not None else None
+            if camp is None or camp.status is not CampaignStatus.ACTIVE:
+                state = camp.status.value if camp is not None else "gone"
+                raise _NoBetterMoment(f"the campaign is {state}, so nothing new is clipped")
+        cand_id = _best_unshown(factory, job.source_id)
+        searched = cand_id is None
+        if cand_id is None:
+            with session_scope(factory) as s:
+                shown = shown_windows(s, job.source_id)
+                running = _night_running(s, deps.clock())
+            if running:  # started after the tap (begin refuses it otherwise)
+                raise _NoBetterMoment("the nightly run started, so the stream can't be searched again now")
+            try:
+                with costs.for_source(job.source_id, "rank"), watchdog.stage("rank"):
+                    pipe._guard()
+                    pipe._rank(job.source_id, shown, rerank=True)
+            except (costs.SourceSpendCapReached, costs.SpendCapReached, costs.GeminiCapReached) as exc:
+                raise _NoBetterMoment(f"the AI spend limit was reached ({exc})") from exc
+            except _StageFailed as exc:
+                raise _NoBetterMoment(f"searching the stream again failed ({exc})") from exc
+            cand_id = _best_unshown(factory, job.source_id)
+            if cand_id is None:
+                raise _NoBetterMoment("there is no other good moment in this stream")
+        try:
+            pipe._render(cand_id)
+        except (costs.SourceSpendCapReached, costs.SpendCapReached, costs.GeminiCapReached) as exc:
+            raise _NoBetterMoment(f"the AI spend limit was reached ({exc})") from exc
+        with session_scope(factory) as s:
+            clip = s.scalars(select(ClipRow).where(ClipRow.candidate_id == cand_id)).first()
+            if clip is None:
+                raise _NoBetterMoment("making the new video failed (it is retried tonight)")
+            if clip.state is not ClipState.PENDING_REVIEW:
+                raise _NoBetterMoment("the new video failed its quality check")
+            how = "after searching the stream again" if searched else "from the moments already found"
+            record_event(s, "clip", clip.id, None, None, actor="system",
+                         detail=f"better moment for clip {job.clip_id} ({how})")  # fmt: skip
+            return f"Clip {job.clip_id} replaced by clip {clip.id} ({how}). The new preview follows."
+    except Exception as exc:
+        if isinstance(exc, _NoBetterMoment):
+            reason = str(exc)
+        elif isinstance(exc, costs.AnthropicOutOfCredit):
+            reason = "the Claude (Anthropic) account is out of credit"
+        else:
+            log.exception("better moment for clip %s failed", job.clip_id)
+            reason = f"something went wrong ({type(exc).__name__})"
+        text = _redact(settings, f"Couldn't find a different moment for clip {job.clip_id}: {reason}. "
+                                 "That clip stays rejected.")[:500]  # fmt: skip
+        with session_scope(factory) as s:
+            alerts.raise_alert(s, alerts.BETTER_MOMENT_FAILED, job.clip_id, text)
+        return text
 
 
 # --------------------------------------------------------------------------------------------------

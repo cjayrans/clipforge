@@ -166,3 +166,37 @@ def test_a_whole_candidate_ends_by_its_limit_on_the_wall_clock(
     assert time.monotonic() - t0 < 3.5
     assert w.wall_s < 3.0
     assert (w.dropped or "").startswith("watch_timeout")
+
+
+# --- 2026-12-16: the cut must hold the moment the crowd marked ---------------------------------------------------
+
+
+def test_a_cut_away_from_the_crowd_mark_is_dropped(
+    tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
+) -> None:
+    """The window is 570-660 s (mark 600-630 s plus 30 s context). Gemini picks 0-20 s of it (570-591.5 s on the
+    VOD): something else in the context, not what chat or viewers reacted to."""
+    runner, _ = fake_runner()
+    sdk = FakeSDK(default=verdict(trigger_s=0.0, payoff_end_s=20.0, tight_start_s=0.0))
+    client = GeminiClient(None, ledger=ledger, app=app_config, sdk=sdk)
+    w = watch_candidate(client, _cand(), src=tmp_path / "v.mp4", duration_s=3000.0, campaign=campaign_in(),
+                        profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
+    assert (w.dropped or "").startswith("window: cut misses the crowd moment")
+    assert w.watched_score is None
+
+
+def test_a_cut_on_the_crowd_mark_is_kept_and_skim_moments_have_no_mark(
+    tmp_path: Path, ledger: sessionmaker[Session], app_config: AppConfig
+) -> None:
+    runner, _ = fake_runner()
+    client = GeminiClient(None, ledger=ledger, app=app_config, sdk=FakeSDK(default=verdict()))
+    w = watch_candidate(client, _cand(), src=tmp_path / "v.mp4", duration_s=3000.0, campaign=campaign_in(),
+                        profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
+    assert w.dropped is None
+    assert w.cut is not None
+    off = FakeSDK(default=verdict(trigger_s=0.0, payoff_end_s=20.0, tight_start_s=0.0))
+    client = GeminiClient(None, ledger=ledger, app=app_config, sdk=off)
+    skim = CrowdCandidate(600.0, 630.0, origin="skim", skim_note="quiet glitch")
+    w = watch_candidate(client, skim, src=tmp_path / "v.mp4", duration_s=3000.0, campaign=campaign_in(),
+                        profile=PROFILE, scratch=tmp_path, runner=runner)  # fmt: skip
+    assert w.dropped is None

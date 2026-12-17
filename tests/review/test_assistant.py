@@ -60,10 +60,10 @@ def test_a_question_is_answered_from_the_guide_and_a_snapshot_without_secrets(
     (body,) = fake.requests
     assert body["model"] == "claude-sonnet-5-5"
     assert "temperature" not in body
-    assert body["output_config"]["effort"] == "low"
-    assert (
-        body["output_config"]["format"]["type"] == "json_schema"
-    )  # Sonnet thinks by default; a chat answer needs little
+    assert body["output_config"]["effort"] == "medium"  # 2026-12-17: it investigates with tools first
+    assert body["output_config"]["format"]["type"] == "json_schema"
+    assert body["tool_choice"] == {"type": "auto"}  # Sonnet 5.5 rejects forced tool choice
+    assert {t["name"] for t in body["tools"]} >= {"events", "service_log", "jobs", "conversation", "database_check"}
     assert "How a normal day works" in body["system"]
     user = body["messages"][-1]["content"]
     assert "What happens tonight?" in user

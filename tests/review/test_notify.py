@@ -11,6 +11,7 @@ import respx
 
 from clipforge.config import Settings, load_settings
 from clipforge.review import keyboards
+from clipforge.review.chatlog import RecordingNotifier
 from clipforge.review.notify import (
     MAX_CAPTION,
     MAX_TEXT,
@@ -110,7 +111,9 @@ def test_notifier_from_settings(settings: Settings, monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     assert isinstance(notifier_from_settings(load_settings()), NullNotifier)  # token without an owner chat
     monkeypatch.setenv("TELEGRAM_OWNER_CHAT_ID", "7")
-    assert isinstance(notifier_from_settings(load_settings()), TelegramNotifier)
+    real = notifier_from_settings(load_settings())
+    assert isinstance(real, RecordingNotifier)  # 2026-12-17: every sent message goes to the chat log
+    assert isinstance(real.inner, TelegramNotifier)
 
 
 def test_run_sync_from_worker_code() -> None:

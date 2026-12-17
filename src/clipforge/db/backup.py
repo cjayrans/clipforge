@@ -6,6 +6,8 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from clipforge.db.session import refuse_host_live_db
+
 PREFIX = "clipforge-"
 
 
@@ -17,6 +19,7 @@ def backup_db(db_path: Path, backups_dir: Path, keep: int, *, now: datetime | No
     backups_dir.mkdir(parents=True, exist_ok=True)
     stamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%d-%H%M%S")
     target = backups_dir / f"{PREFIX}{stamp}.db"
+    refuse_host_live_db(db_path)
     src = sqlite3.connect(db_path)
     try:
         dst = sqlite3.connect(target)

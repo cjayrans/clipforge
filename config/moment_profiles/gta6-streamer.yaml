@@ -7,7 +7,7 @@
 # fitted: re-fit after the first 20-30 posted clips (`cf report moments`) and bump weights_version whenever the
 # rubric, weights, gates or catalogue change.
 name: gta6-streamer
-weights_version: gta6-streamer-v3
+weights_version: gta6-streamer-v4
 description: Streamer playing GTA 6. Views follow a moment a stranger gets in 3 seconds and wants to send to a friend.
 
 ranker_notes: >-
@@ -229,6 +229,12 @@ skip_rules:
     label: Menu, loading or just chatting
     description: A menu, loading screen, settings talk or just chatting, with no event on screen.
     action: reject
+  # Carson 2026-12-17: chat spikes on donations and TTS messages made flat clips (Dec 15-16 picks).
+  - id: donation_reaction
+    label: Reaction to a donation or TTS message
+    description: The moment is the streamer or chat reacting to a donation, sub, bits, a text-to-speech (TTS) message
+      or an on-screen alert, rather than to something that happens in the game.
+    action: reject
   # Platform rules (checked 2026-12-04): Instagram removes fictional depictions of suicide or self-harm (Meta, Oct
   # 2019: "fictional depictions of self-harm or suicide ... drawings or memes or content from films or comics");
   # TikTok: "We don't allow showing ... suicide or self-harm", no fiction exception, and removes "anything extremely
@@ -275,11 +281,17 @@ review_flags:
 # each candidate (video + audio). The transcript only feeds captions, hooks and evidence. Starting guesses: re-fit
 # `blend` from `cf report moments` and bump weights_version when it changes.
 finder: crowd_video
+# v4 (Carson 2026-12-16, after two nights of flat clips): the crowd leads. Weak crowd evidence no longer scores as if
+# it were strong: clip strength is (views / top views) ** 0.5 instead of a log ratio, and chat counts from chat_min_z.
+# Carson 2026-12-17: crowd 0.6 / Gemini 0.4. At gemini.min_score 75 a moment needs crowd >= 58 even with a perfect
+# Gemini score. A skim moment has no crowd evidence (the VOD had too little crowd data): it is judged on Gemini alone,
+# against the same bar (finder.blend).
 blend:
-  crowd: 0.4
-  watched: 0.6
+  crowd: 0.6
+  watched: 0.4
 crowd:
-  clip_min_views: 1
+  clip_min_views: 10
+  clip_view_exponent: 0.5
   chat_bin_s: 5
   chat_baseline_s: 600
   chat_min_z: 2.5

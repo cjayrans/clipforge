@@ -62,6 +62,27 @@ def test_morning_summary_counts_new_clips_and_logged_problems(factory: Factory, 
     assert "ValueError" not in text
 
 
+def test_morning_summary_never_calls_old_clips_new(factory: Factory, session: Session) -> None:
+    """2026-12-17: 5 clips from earlier nights (videos already sent) were announced as "5 new clips below"."""
+    since = datetime(2026, 11, 23, 5, 0, tzinfo=UTC)
+    factory.campaign()
+    old = factory.clip()
+    transition(session, old, ClipState.PENDING_REVIEW)
+    for ev in session.query(EventRow):
+        ev.at = since - timedelta(days=1)
+    text = morning_summary_text(session, since)
+    assert text.startswith("No new clips today")
+    assert "1 clip from earlier still waits for you: type /queue" in text
+    assert "below" not in text
+    fresh = factory.clip()
+    transition(session, fresh, ClipState.PENDING_REVIEW)
+    text = morning_summary_text(session, since - timedelta(hours=4), new_since=since)
+    assert text.startswith("1 new clip below.")
+    assert "1 clip from earlier still waits" in text
+    failed = morning_summary_text(session, since, failed="the database could not be read")
+    assert failed.startswith("Tonight's run failed, so no new clips: the database could not be read.")
+
+
 def test_morning_summary_names_the_empty_anthropic_account(factory: Factory, session: Session) -> None:
     """2026-12-12: "nothing good enough" was wrong when the account was out of credit; its own message went out."""
     since = datetime(2026, 11, 23, 5, 0, tzinfo=UTC)

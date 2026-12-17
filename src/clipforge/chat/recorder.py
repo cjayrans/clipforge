@@ -220,6 +220,16 @@ class Recorder:
 
     def _heartbeat(self) -> None:
         heartbeat.beat(self.settings.heartbeat_dir, HEARTBEAT_NAME)
+        from clipforge.review.remote import restart_if_requested
+
+        def flush_all() -> None:
+            for act in self.active.values():
+                self.flush(act)
+
+        try:  # Carson confirmed a restart in Telegram (2026-12-17): save what was recorded, then exit
+            restart_if_requested(self.factory, "chat", before_exit=flush_all)
+        except Exception:  # noqa: BLE001 - never stop recording over the check
+            log.warning("chat: restart check failed", exc_info=True)
 
     # ------------------------------------------------------------------------------------------ connection
 

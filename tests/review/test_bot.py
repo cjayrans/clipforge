@@ -189,6 +189,30 @@ async def test_new_hook_and_shorter_call_the_injected_hooks(deps: BotDeps) -> No
     assert calls == [("hook", 5), ("shorter", 5)]
 
 
+async def test_better_moment_passes_clip_and_render_stamp(deps: BotDeps) -> None:
+    calls: list[tuple[int, int]] = []
+
+    async def better_moment(clip_id: int, stamp: int) -> str:
+        calls.append((clip_id, stamp))
+        return "finding another moment"
+
+    deps.hooks = ReviewHooks(better_moment=better_moment)
+    update = make_update(OWNER, keyboards.encode(keyboards.BETTER_MOMENT, 5, 1_765_000_000))
+    await on_callback(update, make_context(deps))
+    update.callback_query.message.reply_text.assert_awaited_once_with("finding another moment")
+    assert calls == [(5, 1_765_000_000)]
+
+
+async def test_default_better_moment_changes_nothing(deps: BotDeps, factory: Factory, session: Session) -> None:
+    clip = pending_clip(factory, session)
+    stamp = render_stamp(clip.rendered_at)
+    update = make_update(OWNER, keyboards.encode(keyboards.BETTER_MOMENT, clip.id, stamp))
+    await on_callback(update, make_context(deps))
+    assert "not available" in update.callback_query.message.reply_text.await_args.args[0]
+    session.expire_all()
+    assert session.get(ClipRow, clip.id).state is ClipState.PENDING_REVIEW  # type: ignore[union-attr]
+
+
 async def test_default_hooks_are_stubs_that_change_nothing(deps: BotDeps, factory: Factory, session: Session) -> None:
     clip = pending_clip(factory, session)
     update = make_update(OWNER, keyboards.encode(keyboards.NEW_HOOK, clip.id))

@@ -52,20 +52,19 @@ def test_viewer_clips_carry_their_category() -> None:
 
 
 def test_the_finder_never_looks_outside_the_game() -> None:
-    """pipeline._off_game: the VOD spans that are excluded from moment finding for a `twitch_game` campaign."""
+    """inputs.off_game_for: the VOD spans that are excluded from moment finding for a `twitch_game` campaign."""
     from datetime import UTC, datetime
 
     from clipforge.ingest.twitch_helix import Vod
-    from clipforge.pipeline import Pipeline
-    from clipforge.rank.crowd.inputs import CrowdInputs
+    from clipforge.rank.crowd.inputs import CrowdInputs, off_game_for
 
     start = datetime.fromtimestamp(T, UTC)
     vod = Vod(video_id="v", url="https://www.twitch.tv/videos/v", login="s", title="t", created_at=start,
               duration_s=3600, stream_id="x", user_id="1")  # fmt: skip
     inputs = CrowdInputs(vod=vod)
     timeline = [[T, "Just Chatting"], [T + 1200, "Grand Theft Auto VI"]]
-    off, how = Pipeline._off_game("Grand Theft Auto VI", None, inputs, timeline, 3600)
+    off, how = off_game_for("Grand Theft Auto VI", None, inputs, timeline, 3600)
     assert off == [(0.0, 1200.0)]
     assert "40 min" in how
-    off, how = Pipeline._off_game("Grand Theft Auto VI", None, inputs, [[T, "Just Chatting"]], 3600)
+    off, how = off_game_for("Grand Theft Auto VI", None, inputs, [[T, "Just Chatting"]], 3600)
     assert off is None  # none of it was the game: the source is not ranked

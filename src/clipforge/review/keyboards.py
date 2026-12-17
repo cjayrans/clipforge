@@ -19,6 +19,7 @@ REJECT = "rj"  # open the reason menu
 REJECT_REASON = "rr"
 NEW_HOOK = "nh"
 SHORTER = "sh"
+BETTER_MOMENT = "bm"  # reject this clip and render a different moment of the same VOD
 ARM = "arm"
 SKIP = "skp"
 SUBMITTED = "sub"
@@ -39,6 +40,7 @@ ACTIONS = frozenset(
         REJECT_REASON,
         NEW_HOOK,
         SHORTER,
+        BETTER_MOMENT,
         ARM,
         SKIP,
         SUBMITTED,
@@ -94,11 +96,13 @@ def _btn(label: str, action: str, *parts: object) -> InlineKeyboardButton:
 
 
 def review_keyboard(clip_id: int, stamp: int) -> InlineKeyboardMarkup:
-    """Approve / Reject carry the render stamp, so a button on an old preview cannot act on a newer render."""
+    """Approve / Reject / Better moment carry the render stamp, so a button on an old preview cannot act on a newer
+    render. New hook keeps the moment and changes the text on screen; Better moment drops the moment for another."""
     return InlineKeyboardMarkup(
         [
             [_btn("Approve", APPROVE, clip_id, stamp), _btn("Reject", REJECT, clip_id, stamp)],
             [_btn("New hook", NEW_HOOK, clip_id), _btn("Shorter", SHORTER, clip_id)],
+            [_btn("Better moment", BETTER_MOMENT, clip_id, stamp)],
         ]
     )
 

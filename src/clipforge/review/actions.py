@@ -2,10 +2,10 @@
 action; nothing happens until Carson taps Confirm under it. Confirm runs the same code the existing buttons and
 commands run, with actor "operator", so every check still applies (invariants 5, 6, 14-16).
 
-Allowed: tonight (post / skip), clips (approve, reject, new hook, shorter), submitting (mark submitted, save a post
-link), campaigns (check for new ones now, join one, pause one, resume one he paused himself). Never: live/publish
-mode, secrets, engagement, posting outside slots, deleting posts, Whop, resuming a campaign paused for its rules,
-fixing a halted browser.
+Allowed: tonight (post / skip), clips (approve, reject, new hook, shorter, better moment), submitting (mark
+submitted, save a post link), campaigns (check for new ones now, join one, pause one, resume one he paused
+himself). Never: live/publish mode, secrets, engagement, posting outside slots, deleting posts, Whop, resuming a
+campaign paused for its rules, fixing a halted browser.
 """
 
 from __future__ import annotations
@@ -47,12 +47,19 @@ KINDS: dict[str, str] = {
     "reject_clip": "Reject a clip (args: clip_id, reason one of off_brief, boring, bad_crop, bad_captions, other)",
     "new_hook": "Make new text on screen for a clip (args: clip_id)",
     "shorter": "Make a shorter version of a clip (args: clip_id)",
+    "better_moment": "Reject a clip whose moment is weak and make a clip of a different moment from the same stream "
+    "(args: clip_id). Use this, not new_hook, when Carson wants different footage",
     "mark_submitted": "Mark every post of a clip as submitted to Content Rewards (args: clip_id)",
     "save_post_link": "Save a post's link that the platform didn't give us (args: post_id, url)",
     "check_campaigns": "Check Content Rewards for new GTA 6 campaigns now and join the ones that fit",
     "join_campaign": "Check one campaign and join it (args: url, anyway true/false: join even if a rule doesn't fit)",
     "pause_campaign": "Pause a campaign: nothing more is clipped or posted for it (args: campaign_id)",
     "resume_campaign": "Resume a campaign Carson paused himself (args: campaign_id)",
+    "rerun_tonight": "Run tonight's clip-making again now (when the 1 am run failed or stopped early); the new clips "
+    "and the usual summary follow in Telegram",
+    "restart_service": "Restart one part of Clipforge so it starts fresh (args: service, one of worker = clip-making "
+    "and posting schedule, bot = this chat, chat = Twitch chat recorder). Fixes a process stuck on a database or "
+    "network error. Not while clips are being made (worker)",
 }
 
 
@@ -72,6 +79,7 @@ class Runtime:
     clock: Callable[[], datetime]
     new_hook: Callable[[int], Awaitable[str]] | None = None
     shorter: Callable[[int], Awaitable[str]] | None = None
+    better_moment: Callable[[int, int], Awaitable[str]] | None = None
     joiner_factory: Callable[[], Any] | None = None  # -> discovery joiner (paced browser)
     rechecker_factory: Callable[[], Any] | None = None
 
@@ -108,7 +116,7 @@ def describe(session: Session, settings: Settings, action: Action) -> Action | N
         return f"the {lin.campaign.name} clip{hook} ({clip.duration_s:.0f} sec, made {made:%a %H:%M})"
 
     k = action.kind
-    if k in ("approve_clip", "reject_clip", "new_hook", "shorter", "mark_submitted"):
+    if k in ("approve_clip", "reject_clip", "new_hook", "shorter", "better_moment", "mark_submitted"):
         clip = session.get(ClipRow, a.get("clip_id") or 0)
         if clip is None:
             return None
@@ -116,6 +124,7 @@ def describe(session: Session, settings: Settings, action: Action) -> Action | N
         what = {
             "approve_clip": "Approve", "reject_clip": "Reject", "new_hook": "Make new on-screen text for",
             "shorter": "Make a shorter version of", "mark_submitted": "Mark as submitted",
+            "better_moment": "Reject and replace with a different moment from the same stream:",
         }[k]  # fmt: skip
         text = f"{what} {clip_text(clip)}"
         if k == "reject_clip":
@@ -152,6 +161,17 @@ def describe(session: Session, settings: Settings, action: Action) -> Action | N
         return Action(k, {}, "Skip tonight: nothing posts")
     if k == "check_campaigns":
         return Action(k, {}, "Check Content Rewards for new GTA 6 campaigns now and join the ones that fit")
+    if k == "rerun_tonight":
+        return Action(k, {}, "Run tonight's clip-making again now (new clips and a summary follow)")
+    if k == "restart_service":
+        from clipforge.review.remote import SERVICES
+
+        service = str(a.get("service") or "")
+        if service not in SERVICES:
+            return None
+        what = {"worker": "the clip-making and posting part", "bot": "this chat bot",
+                "chat": "the Twitch chat recorder"}[service]  # fmt: skip
+        return Action(k, {"service": service}, f"Restart {what} (back in about a minute)")
     return None
 
 
@@ -264,6 +284,24 @@ def _sync(rt: Runtime, action: Action) -> str:
             registry.set_campaign_status(s, rt.settings, camp.id, CampaignStatus.ACTIVE, actor="operator",
                                          detail="resumed from Telegram")  # fmt: skip
             return f"Resumed {camp.name}."
+        if action.kind == "rerun_tonight":
+            from clipforge.review.remote import nightly_running, request_rerun
+
+            if nightly_running(s, now):
+                raise StaleAction("Tonight's clip-making is already running; the summary comes when it ends.")
+            request_rerun(s, now)
+            return (
+                "Starting tonight's clip-making within a minute. It takes up to a few hours; new clips and a summary "
+                "follow here."
+            )
+        if action.kind == "restart_service":
+            from clipforge.review.remote import nightly_running, request_restart
+
+            service = str(a.get("service") or "")
+            if service == "worker" and nightly_running(s, now):
+                raise StaleAction("Clips are being made right now, so I won't restart that part. Ask again later.")
+            request_restart(s, service, now)
+            return f"Restarting the {service} now. It's back in about a minute; ask me to check it afterwards."
     raise StaleAction("I can't do that one")
 
 
@@ -294,6 +332,12 @@ def _campaigns(rt: Runtime, action: Action) -> str:
 
 async def execute(rt: Runtime, action: Action) -> str:
     """Run a confirmed action. StaleAction texts are plain and safe to show."""
+    if action.kind == "better_moment":
+        if rt.better_moment is None:
+            raise StaleAction("that isn't available right now")
+        with session_scope(rt.factory) as s:
+            record_event(s, "assistant", "action", None, action.kind, actor="operator", detail=action.summary)
+        return await rt.better_moment(int(action.args.get("clip_id", 0)), int(action.args.get("stamp", 0)))
     if action.kind in ("new_hook", "shorter"):
         hook = rt.new_hook if action.kind == "new_hook" else rt.shorter
         if hook is None:

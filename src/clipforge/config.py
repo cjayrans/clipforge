@@ -243,7 +243,8 @@ class ChatConfig(_Strict):
 
 class AssistantConfig(_Strict):
     """Ask Clipforge (review/assistant.py): Carson types a question in the Telegram chat and gets a short answer from
-    a guide plus a read-only snapshot of the system. Answers only; it changes nothing (2026-12-06)."""
+    a guide, a read-only snapshot, the recent chat and read-only tools (2026-12-17). It changes nothing itself; an
+    action runs only after he taps Confirm (2026-12-06)."""
 
     enabled: bool = True
     model: str = "claude-sonnet-5-5"
@@ -253,6 +254,8 @@ class AssistantConfig(_Strict):
     # (checked 2026-12-06 against the claude-api skill: output_config.effort; thinking adaptive is the default).
     effort: Literal["low", "medium", "high"] = "low"
     max_tokens: int = Field(default=4000, ge=500, le=16000)
+    # 2026-12-17: it investigates with read-only tools before answering (review/tools.py); rounds per answer.
+    max_tool_rounds: int = Field(default=8, ge=0, le=20)
 
 
 class GeminiConfig(_Strict):

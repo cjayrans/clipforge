@@ -187,6 +187,9 @@ class CrowdRules(_Strict):
     """finder-v3: where the audience reacted. Viewer clips (Twitch Get Clips) and chat spikes from our recording."""
 
     clip_min_views: int = Field(default=1, ge=0, description="Viewer clips with fewer views are ignored.")
+    clip_view_exponent: float = Field(
+        default=0.5, gt=0, le=1, description="Clip strength = (views / the VOD's top clip views) ** this."
+    )
     chat_bin_s: float = Field(default=5.0, gt=0, le=30)
     chat_baseline_s: float = Field(default=600.0, ge=60, le=3600, description="Rolling baseline of the stream.")
     chat_min_z: float = Field(default=2.5, gt=0, description="Robust z-score of chat intensity that is a spike.")
@@ -207,6 +210,8 @@ class CrowdRules(_Strict):
     def _lag_order(self) -> CrowdRules:
         if self.lag_min_s > self.lag_max_s:
             raise ValueError("crowd.lag_min_s must be <= crowd.lag_max_s")
+        if self.chat_full_z <= self.chat_min_z:
+            raise ValueError("crowd.chat_full_z must be > crowd.chat_min_z")
         return self
 
 

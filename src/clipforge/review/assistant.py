@@ -1,6 +1,11 @@
 """Ask Clipforge: Carson types a question in the Telegram chat (or replies to one of the bot's messages) and gets a
 short answer (2026-12-06: he is usually away from the laptop and cannot ask Claude Code).
 
+2026-12-17 (v4): the assistant sees the recent chat both ways (`chatlog`, so it knows what it told him) and
+investigates with read-only tools (`review/tools.py`: events, service logs, job outcomes, clip and source history,
+finder picks, a database check) in a tool loop before it answers. `diagnose()` runs the same loop by itself when a
+failure alert is delivered (`DIAGNOSE_KINDS`, once per kind per day) and proposes a fix to confirm.
+
 Answers only: nothing here changes any state besides its own log (an `events` row per question, entity
 `assistant`) and a short history in `flags`. The model sees a guide (`prompts/assistant.md`) and a read-only snapshot
 built from the database, in Eastern time; secrets are never put in it (and are scrubbed from it as a second line of
@@ -38,7 +43,7 @@ from clipforge.db import (
 from clipforge.publish.queries import lineage
 from clipforge.rank.claude_client import nullable, strict_object
 from clipforge.rank.prompts import load_prompt
-from clipforge.review import actions, alerts
+from clipforge.review import actions, alerts, chatlog, tools
 from clipforge.review.service import get_flag, set_flag
 from clipforge.schemas import CampaignStatus, ClipState, Slot
 
@@ -54,8 +59,22 @@ MAX_QUESTION_CHARS = 1_000
 MAX_ABOUT_CHARS = 3_000
 
 UNAVAILABLE = "I couldn't answer right now (the AI service didn't respond). Try again in a minute."
-LIMIT_REACHED = "That's the limit of questions for today. Ask again tomorrow, or ask Claude Code at the laptop."
-OFF = "Questions are turned off right now. Ask Claude Code at the laptop."
+LIMIT_REACHED = "That's my limit of questions for today. Ask again tomorrow."
+OFF = "Questions are turned off right now."
+CONVERSATION_HOURS = 48
+CONVERSATION_LINES = 30
+DIAGNOSE_KINDS = frozenset(
+    {
+        alerts.JOB_FAILED,
+        alerts.DB_IO_ERROR,
+        alerts.PIPELINE_STAGE_FAILED,
+        alerts.PUBLISH_FAILED,
+        alerts.PUBLISH_UNKNOWN,
+        alerts.SLOT_MISSED,
+        alerts.CHAT_STOPPED,
+        alerts.RENDER_FAILED,
+    }
+)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -232,6 +251,10 @@ def scrub(text: str, settings: Settings) -> str:
     return text
 
 
+snapshot_system = _system  # review/tools.py reuses these sections
+snapshot_campaigns = _campaigns
+
+
 def snapshot(session: Session, settings: Settings, now: datetime) -> str:
     """Read-only: what is going on right now, in Eastern time."""
     parts = [
@@ -311,6 +334,7 @@ ARG_PROPS = {
     "url": nullable({"type": "string"}),
     "reason": nullable({"type": "string"}),
     "anyway": nullable({"type": "boolean"}),
+    "service": nullable({"type": "string", "enum": ["worker", "bot", "chat"]}),
 }
 SCHEMA = strict_object(
     {
@@ -346,9 +370,11 @@ def answer_question(
     about: str | None = None,
     now: datetime,
     client_factory: ClientFactory,
+    actor: str = "operator",
 ) -> Answer:
-    """The reply for one question, and an action to confirm if he asked for one (never raises for an API problem:
-    a plain line instead). The action is only proposed: nothing runs until he taps Confirm."""
+    """The reply for one question, and an action to confirm if one fits (never raises for an API problem: a plain
+    line instead). The action is only proposed: nothing runs until he taps Confirm. `actor` "system": a diagnosis
+    Clipforge started itself (`diagnose`)."""
     cfg = settings.app.assistant
     if not cfg.enabled:
         return Answer(OFF)
@@ -361,9 +387,13 @@ def answer_question(
             return Answer(LIMIT_REACHED)
         history = load_history(s, now)
         snap = snapshot(s, settings, now)
+    talk = chatlog.render(
+        chatlog.recent(settings, now=now, hours=CONVERSATION_HOURS, limit=CONVERSATION_LINES), settings
+    )
     user_turn = Template(prompt.user).safe_substitute(
         now=f"{now.astimezone(settings.app.tz):%A %b %d, %H:%M}",
         snapshot=snap,
+        conversation=talk,
         about=alerts.redact_urls(
             scrub((about or "(none: he did not reply to a specific message)")[:MAX_ABOUT_CHARS], settings)
         ),
@@ -371,11 +401,14 @@ def answer_question(
         kinds=_kinds_text(),
     )
     action: actions.Action | None = None
+    used: list[str] = []
     try:
-        result = client_factory().json_output(
+        result = client_factory().tool_loop(
             model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn), schema=SCHEMA,
-            max_tokens=cfg.max_tokens, service=SERVICE, effort=cfg.effort,
+            tools=tools.definitions(), run_tool=tools.make_runner(settings, factory, now),
+            max_rounds=cfg.max_tool_rounds, max_tokens=cfg.max_tokens, service=SERVICE, effort=cfg.effort,
         )  # fmt: skip
+        used = list(result.extra.get("tool_calls", []))
         data = result.data if isinstance(result.data, dict) else {}
         reply = scrub(str(data.get("reply") or "").strip(), settings) or UNAVAILABLE
         raw = data.get("action")
@@ -387,13 +420,57 @@ def answer_question(
         reply = UNAVAILABLE
     with session_scope(factory) as s:
         proposed = f"\nProposed: {action.kind} {action.args}" if action else ""
+        looked = f"\nLooked at: {', '.join(used)}" if used else ""
         record_event(
-            s, ENTITY, "question", None, "answered", actor="operator",
-            detail=f"Q: {question}\nA: {reply}{proposed}"[:2000],
+            s, ENTITY, "question", None, "answered", actor=actor,
+            detail=f"Q: {question}\nA: {reply}{proposed}{looked}"[:2000],
         )  # fmt: skip
         if reply != UNAVAILABLE:
             save_history(s, [*history, {"at": now.isoformat(), "q": question, "a": reply}])
     return Answer(reply, action)
+
+
+DIAGNOSE_FLAG = "assistant_diagnosed"  # flag key prefix: <prefix>:<kind>:<local date>
+
+
+def diagnose_question(kind: str, text: str) -> str:
+    return (
+        "[Not from Carson: Clipforge started this check itself because this problem was just recorded. "
+        f"Problem kind: {kind}. Detail: {text}]\n"
+        "Investigate with your tools (events, service_log, jobs, database_check, ...) and tell Carson in plain words: "
+        "what broke, what it means for tonight's clips or posts, and whether it is already fixed. If one of the "
+        "actions fixes it, propose it. If it needs a code change, say so and end with the 'Paste this to Claude "
+        "Code' brief."
+    )
+
+
+def should_diagnose(session: Session, settings: Settings, kind: str, entity_id: str, now: datetime) -> bool:
+    """At most once per kind per local day (per job for job_failed: a flaky poller must not use up the nightly
+    run's diagnosis), only while questions are on, and never for Telegram itself being down (nothing to tell him)."""
+    if kind not in DIAGNOSE_KINDS or not settings.app.assistant.enabled:
+        return False
+    which = f"{kind}:{entity_id}" if kind == alerts.JOB_FAILED else kind
+    key = f"{DIAGNOSE_FLAG}:{which}:{now.astimezone(settings.app.tz).date().isoformat()}"
+    if get_flag(session, key) is not None:
+        return False
+    set_flag(session, key, now.isoformat())
+    return True
+
+
+def diagnose(
+    settings: Settings,
+    factory: sessionmaker[Session],
+    kind: str,
+    text: str,
+    *,
+    now: datetime,
+    client_factory: ClientFactory,
+) -> Answer:
+    """A failure was just reported: look into it and explain it (the bot sends the answer, with Confirm if a fix
+    action fits)."""
+    return answer_question(
+        settings, factory, diagnose_question(kind, text), now=now, client_factory=client_factory, actor="system"
+    )
 
 
 def make_asker(settings: Settings, factory: sessionmaker[Session]) -> Callable[[str, str | None, datetime], Answer]:
@@ -407,3 +484,16 @@ def make_asker(settings: Settings, factory: sessionmaker[Session]) -> Callable[[
         return answer_question(settings, factory, question, about=about, now=now, client_factory=client)
 
     return ask
+
+
+def make_diagnoser(settings: Settings, factory: sessionmaker[Session]) -> Callable[[str, str, datetime], Answer]:
+    """What `cf bot` uses when a failure alert goes out: (kind, alert text, now) -> the diagnosis. Blocking."""
+    from clipforge.rank.claude_client import ClaudeClient
+
+    def client() -> Any:
+        return ClaudeClient.from_settings(settings, factory)
+
+    def run(kind: str, text: str, now: datetime) -> Answer:
+        return diagnose(settings, factory, kind, text, now=now, client_factory=client)
+
+    return run

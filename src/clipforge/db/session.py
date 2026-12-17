@@ -10,6 +10,7 @@ recommended pairing with WAL: a power loss can drop the last commits but never c
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -24,8 +25,38 @@ from sqlalchemy.pool import Pool
 
 BUSY_TIMEOUT_MS = 15_000
 WAL_RETRY_S = 15.0
+ALLOW_HOST_DB = "CLIPFORGE_ALLOW_HOST_DB"
+# The live database on the host: <repo>/data/clipforge.db (this file is <repo>/src/clipforge/db/session.py).
+LIVE_DB = Path(__file__).resolve().parents[3] / "data" / "clipforge.db"
 
 log = logging.getLogger(__name__)
+
+
+class HostDatabaseRefused(RuntimeError):
+    """The live database was about to be opened from the macOS host while Docker uses it."""
+
+
+def in_container() -> bool:
+    return Path("/.dockerenv").exists() or bool(os.environ.get("CLIPFORGE_SERVICE"))
+
+
+def refuse_host_live_db(database: str | Path) -> None:
+    """2026-12-17: `uv run cf ...` on the host opened the live WAL database while the containers had it open. The
+    host and the Docker VM do not share the `-shm` file, so the long-running worker was left with a broken one and the
+    1 am run died with "disk I/O error". The live file is opened only from inside Docker (`make`, or
+    `docker compose exec -T worker cf ...`); CLIPFORGE_ALLOW_HOST_DB=1 is for when every container is stopped."""
+    if in_container() or os.environ.get(ALLOW_HOST_DB) == "1":
+        return
+    try:
+        target = Path(database).resolve()
+    except OSError:
+        return
+    if target == LIVE_DB:
+        raise HostDatabaseRefused(
+            "Refusing to open the live database from the host (it breaks the running containers). Run it inside "
+            "Docker: docker compose exec -T worker cf ...  (or set CLIPFORGE_ALLOW_HOST_DB=1 with every container "
+            "stopped)."
+        )
 
 
 def _enable_wal(cur: Any, *, retry_s: float = WAL_RETRY_S) -> None:
@@ -51,6 +82,7 @@ def _enable_wal(cur: Any, *, retry_s: float = WAL_RETRY_S) -> None:
 def make_engine(database_url: str, *, echo: bool = False, poolclass: type[Pool] | None = None) -> Engine:
     url = make_url(database_url)
     if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
+        refuse_host_live_db(url.database)
         Path(url.database).parent.mkdir(parents=True, exist_ok=True)
     kwargs: dict[str, Any] = {"poolclass": poolclass} if poolclass else {}
     engine = create_engine(database_url, echo=echo, connect_args={"timeout": BUSY_TIMEOUT_MS / 1000}, **kwargs)

@@ -60,7 +60,7 @@ async def test_preview_sent_once_with_review_buttons(
     assert sent.text.splitlines()[0].endswith(" sec")  # "<campaign> · 35 sec"
     assert "Score" not in sent.text
     assert "Layout" not in sent.text
-    assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["ap", "rj", "nh", "sh"]
+    assert [keyboards.decode(d)[0] for d in callback_data(sent.keyboard)] == ["ap", "rj", "nh", "sh", "bm"]
     session.expire_all()
     assert session.get(ClipRow, clip.id).review_message_id == 101  # type: ignore[union-attr]
     assert await send_pending_previews(fac, settings, notifier) == 0  # not resent

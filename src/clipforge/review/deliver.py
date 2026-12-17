@@ -8,6 +8,7 @@ A cursor in `flags` (`alerts_cursor` = last delivered event id) makes delivery a
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, time
 
 from sqlalchemy import and_, or_, select
@@ -34,7 +35,14 @@ def alert_text(event: EventRow) -> str | None:
     return alerts.telegram_text(event.to_state or "", event.detail or "")
 
 
-async def deliver_pending_alerts(factory: sessionmaker[Session], notifier: Notifier, *, limit: int = 20) -> int:
+ProblemHook = Callable[[str, str, str], None]  # (kind, entity_id, detail) of every alert passed, sent or not
+
+
+async def deliver_pending_alerts(
+    factory: sessionmaker[Session], notifier: Notifier, *, limit: int = 20, on_problem: ProblemHook | None = None
+) -> int:
+    """Send pending alerts. `on_problem` (2026-12-17) sees every alert the cursor passes, including the ones kept out
+    of Telegram (job_failed), so the bot can start a diagnosis."""
     with session_scope(factory) as session:
         cursor = int(get_flag(session, ALERT_CURSOR) or 0)
         pending = session.scalars(
@@ -49,21 +57,23 @@ async def deliver_pending_alerts(factory: sessionmaker[Session], notifier: Notif
             .order_by(EventRow.id)
             .limit(limit)
         ).all()
-        items = [(e.id, alert_text(e)) for e in pending]
+        items = [(e.id, alert_text(e), e.to_state or "", str(e.entity_id or ""), e.detail or "") for e in pending]
     sent = 0
-    for event_id, text in items:
-        if text is None:  # not for Telegram: just move the cursor past it
-            with session_scope(factory) as session:
-                set_flag(session, ALERT_CURSOR, str(event_id))
-            continue
-        try:
-            await notifier.send_text(text)
-        except NotifyError as exc:
-            log.warning("alert %s not delivered (%s); will retry", event_id, exc)
-            break
-        with session_scope(factory) as session:
+    for event_id, text, kind, entity_id, detail in items:
+        if text is not None:
+            try:
+                await notifier.send_text(text)
+            except NotifyError as exc:
+                log.warning("alert %s not delivered (%s); will retry", event_id, exc)
+                break
+            sent += 1
+        with session_scope(factory) as session:  # sent, or not for Telegram: move the cursor past it
             set_flag(session, ALERT_CURSOR, str(event_id))
-        sent += 1
+        if on_problem is not None:
+            try:
+                on_problem(kind, entity_id, detail)
+            except Exception:  # noqa: BLE001 - a diagnosis must never hold up alerts
+                log.exception("alert %s: diagnosis hook failed", event_id)
     return sent
 
 
@@ -94,18 +104,40 @@ def check_worker_heartbeat(session: Session, settings: Settings, now: datetime) 
     return True
 
 
-def morning_summary_text(session: Session, since: datetime, *, no_credit: bool = False) -> str:
+def morning_summary_text(
+    session: Session,
+    since: datetime,
+    *,
+    no_credit: bool = False,
+    new_since: datetime | None = None,
+    failed: str | None = None,
+) -> str:
     """One line after the nightly run (Carson, 2026-12-06): how many clips wait for review, why there are none, and
     how many problems were only logged (alerts kept out of Telegram). `no_credit`: the Anthropic account ran out of
-    credit today (its own alert already went out), which is then the reason given."""
+    credit today (its own alert already went out), which is then the reason given.
+
+    2026-12-17: "new" counts only clips that reached review since `new_since` (the run's start; default `since`).
+    Clips from earlier nights still waiting are named as such (their videos are higher up in the chat). `failed`: the
+    run crashed (a plain reason); the summary says so instead of "nothing good enough"."""
     from sqlalchemy import func
 
     from clipforge.db import CampaignRow, ClipRow
     from clipforge.schemas import CampaignStatus, ClipState
 
-    new = (
-        session.scalar(select(func.count()).select_from(ClipRow).where(ClipRow.state == ClipState.PENDING_REVIEW)) or 0
-    )
+    pending = set(session.scalars(select(ClipRow.id).where(ClipRow.state == ClipState.PENDING_REVIEW)))
+    reached = {
+        int(e)
+        for e in session.scalars(
+            select(EventRow.entity_id).where(
+                EventRow.entity == "clip",
+                EventRow.to_state == ClipState.PENDING_REVIEW.value,
+                EventRow.at >= (new_since or since),
+            )
+        )
+        if str(e).isdigit()
+    }
+    new = len(pending & reached)
+    waiting = len(pending) - new
     active = (
         session.scalar(select(func.count()).select_from(CampaignRow).where(CampaignRow.status == CampaignStatus.ACTIVE))
         or 0
@@ -115,7 +147,10 @@ def morning_summary_text(session: Session, since: datetime, *, no_credit: bool =
         for e in session.scalars(select(EventRow).where(EventRow.entity == alerts.ALERT_ENTITY, EventRow.at >= since))
     ]
     problems = sum(1 for k in logged if k in alerts.PROBLEM_KINDS)
-    if new:
+    if failed is not None:
+        line = f"Tonight's run failed, so no new clips: {failed}. I'm checking why (next message)."
+        problems = 0  # the failure is the news; its diagnosis follows
+    elif new:
         line = f"{new} new clip{'s' if new != 1 else ''} below. Tap Approve on the ones you want posted tonight."
     elif not active:
         line = (
@@ -126,10 +161,14 @@ def morning_summary_text(session: Session, since: datetime, *, no_credit: bool =
         line = "No new clips today: the Claude (Anthropic) account is out of credit (see the message about it)."
     else:
         line = "No new clips today: no new streams from your streamers, or nothing good enough."
+    if waiting:
+        plural = "s" if waiting != 1 else ""
+        verb = "waits" if waiting == 1 else "wait"
+        line += f"\n{waiting} clip{plural} from earlier still {verb} for you: type /queue to see them."
     if problems:
         plural = "s" if problems != 1 else ""
         line += (
             f"\n{problems} thing{plural} went wrong overnight. Nothing for you to do; "
-            "if this shows up every day, ask Claude to check."
+            "if this shows up every day, ask me what happened."
         )
     return line

@@ -32,6 +32,7 @@ import signal
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -44,6 +45,7 @@ from clipforge import heartbeat
 from clipforge.config import Settings
 from clipforge.db import make_engine, make_session_factory, session_scope
 from clipforge.db.backup import backup_db
+from clipforge.db.health import report_db_io_restart, restart_on_db_io_error
 from clipforge.db.migrate import upgrade
 from clipforge.publish.dispatcher import dispatch_due_slots, poll_pending_posts
 from clipforge.publish.upload_post import UploadPostClient
@@ -98,6 +100,23 @@ def resolve_optional(module: str, attr: str) -> Callable[..., Any] | None:
 
 def job_heartbeat(ctx: WorkerContext) -> None:
     heartbeat.beat(ctx.settings.heartbeat_dir, "worker")
+    from clipforge.review.remote import restart_if_requested
+
+    restart_if_requested(ctx.factory, "worker")  # Carson confirmed a restart in Telegram (2026-12-17)
+
+
+def job_rerun_watch(ctx: WorkerContext) -> None:
+    """Carson confirmed "run tonight's clip-making again" in Telegram: run the nightly job here, in the worker."""
+    from clipforge.review.remote import nightly_running, take_rerun
+
+    with session_scope(ctx.factory) as session:
+        if not take_rerun(session):
+            return
+        if nightly_running(session, ctx.clock()):
+            log.info("rerun_watch: the nightly run is already going; request dropped")
+            return
+    log.info("rerun_watch: running the nightly pipeline now (asked from Telegram)")
+    job_nightly_pipeline(ctx)
 
 
 def job_slot_dispatcher(ctx: WorkerContext) -> None:
@@ -175,18 +194,47 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
         log.info("nightly_pipeline: clipforge.pipeline.run_once is not available yet (Phase 2); skipping")
         return
     started = ctx.clock()
+    failed: str | None = None
     try:
         run_once(ctx.settings)
+    except Exception as exc:
+        failed = plain_failure(exc)
+        raise
     finally:
-        from datetime import timedelta
-
         from clipforge import costs
         from clipforge.review.deliver import morning_summary_text
 
-        with session_scope(ctx.factory) as session:
-            no_credit = costs.anthropic_no_credit_today(session, ctx.settings.app, now=ctx.clock())
-            text = morning_summary_text(session, started - timedelta(hours=4), no_credit=no_credit)
+        try:
+            with session_scope(ctx.factory) as session:
+                no_credit = costs.anthropic_no_credit_today(session, ctx.settings.app, now=ctx.clock())
+                text = morning_summary_text(
+                    session, started - timedelta(hours=4), no_credit=no_credit, new_since=started, failed=failed
+                )
+        except Exception:  # the database itself may be what failed: still tell Carson
+            log.exception("nightly_pipeline: morning summary from the database failed")
+            text = f"Tonight's run failed, so no new clips: {failed or 'unknown error'}. I'm checking why."
         run_sync(ctx.notifier.send_text(text))
+
+
+def plain_failure(exc: BaseException) -> str:
+    """A failure in words Carson reads (no class names or tracebacks); the detail stays in the job_failed alert."""
+    text = " ".join(f"{type(e).__name__}: {e}" for e in _chain(exc)).lower()
+    if "disk i/o error" in text or "database disk image is malformed" in text:
+        return "the database could not be read"
+    if "database is locked" in text:
+        return "the database was busy"
+    if "spendcap" in text or "spending limit" in text:
+        return "the monthly AI spending limit was reached"
+    return "something broke in the clip-making step"
+
+
+def _chain(exc: BaseException) -> list[BaseException]:
+    out: list[BaseException] = []
+    cur: BaseException | None = exc
+    while cur is not None and cur not in out and len(out) < 10:
+        out.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return out
 
 
 # --------------------------------------------------------------------------------------------------
@@ -339,6 +387,7 @@ def build_jobs(settings: Settings) -> list[JobSpec]:
         JobSpec("weekly_learning", cron(day_of_week="sat", hour=8, minute=15), job_weekly_learning, daily),
         JobSpec("monthly_report", cron(day_of_week="sun", day="1-7", hour=8, minute=0), job_monthly_report, daily),
         JobSpec("heartbeat", every(60), job_heartbeat),
+        JobSpec("rerun_watch", every(60), job_rerun_watch),
         # finder-v3
         JobSpec("campaign_discovery", discovery_trigger(), job_campaign_discovery, daily),
         JobSpec("cr_submit", every(60), job_cr_submit),
@@ -368,6 +417,40 @@ def _alert_failure(ctx: WorkerContext, job_id: str, exc: Exception) -> None:
         alerts.raise_alert(session, alerts.JOB_FAILED, job_id, f"Job {job_id} failed: {text}")
 
 
+JOBS_FILE = "jobs.json"
+
+
+def jobs_path(settings: Settings) -> Path:
+    return settings.heartbeat_dir / JOBS_FILE
+
+
+def note_job(settings: Settings, job_id: str, at: datetime, *, error: str | None = None) -> None:
+    """Each job's last run and outcome (2026-12-17, for the Telegram assistant's `jobs` tool). A file the worker alone
+    writes (atomic replace), not the database: a job that just failed on the database must still be noted."""
+    import json
+
+    path = jobs_path(settings)
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+        if not isinstance(data, dict):
+            data = {}
+        entry = {"at": at.astimezone(UTC).isoformat(timespec="seconds"), "ok": error is None}
+        if error is not None:
+            entry["error"] = error[:400]
+        elif isinstance(data.get(job_id), dict) and data[job_id].get("last_error"):
+            entry["last_error"] = data[job_id]["last_error"]
+            entry["last_error_at"] = data[job_id].get("last_error_at")
+        if error is not None:
+            entry["last_error"], entry["last_error_at"] = error[:400], entry["at"]
+        data[job_id] = entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=0, sort_keys=True))
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001 - bookkeeping only
+        log.debug("could not note job %s", job_id, exc_info=True)
+
+
 def guarded(ctx: WorkerContext, spec: JobSpec) -> Callable[[], None]:
     """Wrap a job: errors are logged and alerted, never raised into the scheduler."""
 
@@ -376,10 +459,14 @@ def guarded(ctx: WorkerContext, spec: JobSpec) -> Callable[[], None]:
             spec.func(ctx)
         except Exception as exc:
             log.exception("job %s failed", spec.id)
+            note_job(ctx.settings, spec.id, ctx.clock(), error=_redact(f"{type(exc).__name__}: {exc}", ctx.settings))
+            restart_on_db_io_error(exc, service="worker", heartbeat_dir=ctx.settings.heartbeat_dir)
             try:
                 _alert_failure(ctx, spec.id, exc)
             except Exception:
                 log.exception("could not record the failure of job %s", spec.id)
+        else:
+            note_job(ctx.settings, spec.id, ctx.clock())
 
     run.__name__ = spec.id
     return run
@@ -418,6 +505,8 @@ def run_worker(settings: Settings) -> None:
         else:
             log.info("worker starting (publish mode %s)", mode)
         heartbeat.beat(settings.heartbeat_dir, "worker")
+        with session_scope(ctx.factory) as session:
+            report_db_io_restart(session, settings.heartbeat_dir, "worker")
 
         def stop(_signum: int, _frame: object) -> None:
             log.info("worker stopping")

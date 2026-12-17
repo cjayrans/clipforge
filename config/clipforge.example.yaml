@@ -156,10 +156,11 @@ gemini:
   fallback_model: gemini-3.6-flash   # never a Flash-Lite model (they only skim)
   fallback_after_overloads: 2
 
-assistant:                     # Ask Clipforge: type a question in the Telegram chat (answers only, changes nothing)
+assistant:                     # Ask Clipforge: type a question in the Telegram chat; it investigates with read-only tools
   enabled: true
   model: claude-sonnet-5-5
-  max_questions_per_day: 40
-  daily_cap_usd: 1.00
-  effort: low                 # Sonnet thinks by default; low is right for short chat answers
-  max_tokens: 4000
+  max_questions_per_day: 40    # its own failure diagnoses count too
+  daily_cap_usd: 3.00          # Carson 2026-12-17: troubleshooting from Telegram (was 1.00)
+  effort: medium               # 2026-12-17: several tool calls per answer (claude-api skill: medium for multistep tool use)
+  max_tokens: 8000
+  max_tool_rounds: 8

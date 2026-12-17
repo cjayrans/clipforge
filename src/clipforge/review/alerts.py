@@ -36,6 +36,7 @@ PIPELINE_EMPTY = "pipeline_empty"
 RANK_EMPTY = "rank_empty"
 RENDER_FAILED = "render_failed"
 RERENDER_FAILED = "rerender_failed"
+BETTER_MOMENT_FAILED = "better_moment_failed"  # Better moment found or rendered nothing (own plain text)
 SOURCE_SPEND_CAP = "source_spend_cap"  # moments-v2: one source reached per_source_cap_usd
 # finder-v3
 CHAT_STOPPED = "chat_stopped"  # the chat recorder stopped (login refused) or its heartbeat is stale
@@ -47,6 +48,7 @@ CAMPAIGN_PAUSED = "campaign_paused"  # a rule we cannot support was found after 
 CAMPAIGN_CLOSED = "campaign_closed"  # Content Rewards stopped taking clips (out of budget, paused, not joined)
 NO_NEW_FOOTAGE = "no_new_footage"
 GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
+DB_IO_ERROR = "db_io_error"  # a service could not read the database and restarted itself (db/health.py)
 ANTHROPIC_NO_CREDIT = "anthropic_no_credit"  # the Anthropic account's credit is used up: Claude stopped for the day
 
 # What reaches Telegram (2026-12-06, Carson: only what he must see, in plain words). Every other kind is stored as an
@@ -64,6 +66,9 @@ TELEGRAM_KINDS: dict[str, str | None] = {
     DISCOVERY: None,  # sent only when a campaign was joined (discover/service.py)
     RERENDER_FAILED: "Couldn't make a new version of that clip. The video you already have still works: tap Approve "
     "or Reject on it.",
+    BETTER_MOMENT_FAILED: None,  # pipeline.finish_better_moment writes a plain message
+    DB_IO_ERROR: "Clipforge couldn't read its database and restarted itself to fix it. I'm checking that "
+    "everything works again (next message).",
     "host_refused": "A footage link was refused: we never download from YouTube, Kick or other platforms. "
     "Nothing for you to do.",  # CLAUDE.md: refuse and alert (ingest.alerts.HOST_REFUSED)
 }
@@ -71,10 +76,12 @@ TELEGRAM_KINDS: dict[str, str | None] = {
 PROBLEM_KINDS = frozenset(
     {
         JOB_FAILED,
+        DB_IO_ERROR,
         PIPELINE_STAGE_FAILED,
         RANK_EMPTY,
         RENDER_FAILED,
         RERENDER_FAILED,
+        BETTER_MOMENT_FAILED,
         PUBLISH_FAILED,
         PUBLISH_UNKNOWN,
         GATE_REFUSED,

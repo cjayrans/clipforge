@@ -230,10 +230,30 @@ one line, URL query strings removed), adds the replied-to bot message and the la
 call. The model may also propose one action from `review/actions.KINDS` (structured output); the bot stores it
 (`flags.assistant_pending_action`, 15 min) and shows Confirm / Cancel; only Confirm runs it, through the same
 service functions as the buttons, actor operator. Joins from the chat use `discover.service.check_and_join`.
+
+Troubleshooting from Telegram (2026-12-17, prompt v4): the call is `ClaudeClient.tool_loop` (tool_choice auto,
+structured final answer, at most `assistant.max_tool_rounds`, the last round with tool_choice none) over read-only
+tools in `review/tools.py`: status, review_queue, spend, conversation, events (full detail), service_log, jobs,
+clip_detail, source_detail, finder_picks, database_check, campaigns. The user turn carries the recent chat both ways
+from `review/chatlog.py` (`data/logs/telegram.jsonl`: every `Notifier` send through `RecordingNotifier`, every owner
+message and answer; a file, so a log line never waits on the SQLite lock). Service logs: `cf worker|bot|chat` also
+write `data/logs/<service>.log` (rotated, redacted). Job outcomes: the worker writes `data/heartbeat/jobs.json`.
+When an alert of `assistant.DIAGNOSE_KINDS` passes the delivery cursor (`deliver_pending_alerts(on_problem=)`,
+including kinds kept out of Telegram such as job_failed), the bot runs `assistant.diagnose` in the background (once
+per kind per local day, per job for job_failed) and sends the explanation, with Confirm when a fix action fits.
+Fix actions (`review/remote.py`): `rerun_tonight` (flag; the worker's `rerun_watch` job runs the nightly pipeline)
+and `restart_service` (flag; worker, bot or chat exits on its next heartbeat and Docker restarts it); both refuse
+while the nightly run holds `nightly_running` (worker restart, rerun).
+
+Database safety (2026-12-17): `db.session.refuse_host_live_db` stops any process outside a container from opening
+the live `data/clipforge.db` (host WAL access left the worker with a broken `-shm`: "disk I/O error");
+`CLIPFORGE_ALLOW_HOST_DB=1` with every container stopped. `db/health.py`: a service that hits "disk I/O error" after
+10 minutes up writes a marker and exits; the fresh process raises `db_io_error`. The morning summary counts only
+clips that reached review during the run, names older waiting clips, and says plainly when the run crashed.
 - `python-telegram-bot` v21 Application, long polling; every handler first checks `chat_id == TELEGRAM_OWNER_CHAT_ID`.
 - Preview: `send_video` (≤ 50 MB; else a 480p proxy rendered for preview) with caption: campaign, score, hook,
   platforms, duration. Inline keyboard: Approve / Reject (reason menu: off-brief, boring, bad crop, bad captions,
-  other) / New hook / Shorter.
+  other) / New hook / Shorter / Better moment.
 - New hook → re-run `rank.copy.write_copy` for that clip, then a full re-render (overlays are burned in).
   Shorter → `rank.select.shorter_range` trims 20% from the weaker end (fewer words lost) on word/sentence
   boundaries, then a full re-render. Both run in the background (`pipeline.make_review_hooks`, wired by `cf bot`);
@@ -242,6 +262,16 @@ service functions as the buttons, actor operator. Joins from the chat use `disco
   than every earlier decision and the clip returns to PENDING_REVIEW: earlier approvals are stale (invariant 5) and
   the bot sends a new preview. Any failure (including QA) keeps the old file and returns it to review with a new
   `rendered_at`, so it needs a fresh tap too.
+- Better moment (PRD F27) → `pipeline.begin_better_moment` rejects the clip (reason boring, render stamp checked
+  like Approve/Reject; refused without change when the campaign is not active, the VOD is gone from disk, spending
+  is paused, or a re-search would be needed while `flags.nightly_running` is set: Gemini's in-flight spend is
+  counted per process, invariant 17; the flag is set by `Pipeline.run` around ranking and rendering), then
+  `finish_better_moment` runs in the background, one job at a time: the highest-scoring CANDIDATE of the same source
+  that overlaps none of `shown_windows` (every candidate rendered to a clip, any state; the campaign is checked
+  again first, since the job may have waited); if none, `Pipeline._rank(
+  source, shown, rerank=True)` searches again (source status unchanged, per-source cap via `costs.for_source`), then
+  `Pipeline._render` makes it like the nightly run (copy, render, QA, PENDING_REVIEW, new preview). Failure raises
+  `better_moment_failed` with a plain message (sent to Telegram).
 - Evening: 20:00 Arm message (`evenings` row); Submit-now messages with Submitted/Missed; +20 min reminder.
 - `/reconcile`: iterate open submissions (oldest first), buttons Approved/Rejected/Pending/Paid, then
   "reply with $ amount or 0".

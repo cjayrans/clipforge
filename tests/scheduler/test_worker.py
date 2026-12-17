@@ -57,6 +57,7 @@ EXPECTED_JOBS = {
     "weekly_learning",
     "monthly_report",
     "heartbeat",
+    "rerun_watch",
 }
 
 
@@ -249,6 +250,27 @@ def test_pipeline_and_purge_are_called_when_they_exist(
     worker.job_nightly_pipeline(ctx)
     worker.job_purge_sources(ctx)
     assert calls == [("run_once", (settings,)), ("purge", ("Session", settings)), ("clips", ("Session", settings))]
+
+
+def test_a_crashed_nightly_run_says_so_in_the_morning_summary(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-17: the 1 am run died on a database error, yet the summary said "5 new clips below"."""
+    import sqlite3
+
+    def boom(_s: Settings) -> None:
+        try:
+            raise sqlite3.OperationalError("disk I/O error")
+        except sqlite3.OperationalError as exc:
+            raise RuntimeError("wrapped") from exc
+
+    monkeypatch.setattr(pipeline, "run_once", boom, raising=False)
+    ctx = make_ctx(settings, engine, notifier)
+    with pytest.raises(RuntimeError):
+        worker.job_nightly_pipeline(ctx)
+    text = notifier.texts[-1]
+    assert text.startswith("Tonight's run failed, so no new clips: the database could not be read.")
+    assert "below" not in text
 
 
 # --- jobs, end to end ----------------------------------------------------------

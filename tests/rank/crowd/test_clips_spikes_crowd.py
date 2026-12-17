@@ -11,7 +11,7 @@ import pytest
 
 from clipforge.rank.crowd.clips import ViewerClip, match_clips
 from clipforge.rank.crowd.crowd import add_skim, crowd_score, merge_crowd
-from clipforge.rank.crowd.spikes import ChatMessage, classify, clean_messages, detect_spikes, load_chat
+from clipforge.rank.crowd.spikes import ChatMessage, ChatSpike, classify, clean_messages, detect_spikes, load_chat
 from clipforge.rank.profile import CrowdRules
 
 RULES = CrowdRules(laugh_tokens=["KEKW", "lol", "LUL"], hype_tokens=["Pog", "omg"])
@@ -135,12 +135,48 @@ def test_crowd_moments_never_grow_past_max_span() -> None:
     assert len(cands) > 1
 
 
+def _spike(z: float) -> ChatSpike:
+    return ChatSpike(peak_s=0, start_s=0, end_s=20, z=z, messages=50, unique=40, laugh=10, hype=0, question=0,
+                     clip_links=0, baseline=5.0)  # fmt: skip
+
+
 def test_crowd_score_combines_both_signals() -> None:
     clip = ViewerClip("c", 0, 30, 100)
-    assert crowd_score([clip], [], top_weight=clip.weight, full_z=8) == 100.0
-    assert crowd_score([], [], top_weight=1, full_z=8) == 0.0
-    half = ViewerClip("h", 0, 30, 9)  # log1p(9)/log1p(99) = 0.5
-    assert crowd_score([half], [], top_weight=clip.weight, full_z=8) == pytest.approx(50.0, abs=0.2)
+    assert crowd_score([clip], [], top_views=100, rules=RULES) == 100.0
+    assert crowd_score([], [], top_views=1, rules=RULES) == 0.0
+    quarter = ViewerClip("q", 0, 30, 25)  # (25/100) ** 0.5 = 0.5
+    assert crowd_score([quarter], [], top_views=100, rules=RULES) == pytest.approx(50.0, abs=0.1)
+    assert crowd_score([], [_spike(RULES.chat_full_z)], top_views=100, rules=RULES) == 100.0
+    both = crowd_score([quarter], [_spike(5.25)], top_views=100, rules=RULES)  # 0.5 clips, 0.5 chat
+    assert both == pytest.approx(75.0, abs=0.1)
+
+
+def test_weak_crowd_evidence_never_scores_as_strong() -> None:
+    """2026-12-16: a 50-view clip on a 5,000-view stream plus a spike that barely counts was scoring ~63 (log ratio,
+    z/8); it now stays far under the bar a moment needs (64 at 70/30 and min_score 75)."""
+    weak = ViewerClip("w", 0, 30, 50)
+    assert crowd_score([weak], [_spike(RULES.chat_min_z + 0.5)], top_views=5000, rules=RULES) < 20
+    assert _spike(RULES.chat_min_z).strength(RULES.chat_min_z, RULES.chat_full_z) == 0.0
+    assert _spike(1.0).strength(RULES.chat_min_z, RULES.chat_full_z) == 0.0
+    assert _spike(20.0).strength(RULES.chat_min_z, RULES.chat_full_z) == 1.0
+
+
+def test_more_viewers_clipping_one_moment_adds_up() -> None:
+    one = [ViewerClip("a", 0, 30, 400)]
+    three = one + [ViewerClip("b", 5, 35, 400), ViewerClip("c", 10, 40, 400)]
+    assert crowd_score(three, [], top_views=1600, rules=RULES) > crowd_score(one, [], top_views=1600, rules=RULES)
+
+
+def test_excluded_footage_never_takes_a_slot() -> None:
+    """Off-game hype used to fill the max_candidates slots before exclusion; now it is left out first."""
+    rules = RULES.model_copy(update={"max_candidates": 5})
+    off = [ViewerClip(f"off{i}", i * 200.0, i * 200.0 + 30, 5000) for i in range(10)]  # 0-2000 s: off game
+    on = [ViewerClip(f"on{i}", 3000 + i * 200.0, 3030 + i * 200.0, 500) for i in range(3)]
+    cands = merge_crowd(off + on, [], rules, duration_s=4000, exclude=[(0.0, 2500.0)])
+    assert len(cands) == 3
+    assert all(c.start_s >= 3000 for c in cands)
+    assert cands[0].score == pytest.approx(100 * (500 / 5000) ** 0.5, abs=0.1)  # the bar is still the whole stream
+    assert len(merge_crowd(off + on, [], rules, duration_s=4000, cap=False)) == 13
 
 
 def test_skim_adds_only_moments_the_crowd_missed() -> None:

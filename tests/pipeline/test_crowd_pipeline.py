@@ -44,8 +44,21 @@ def _answer(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_crowd_finder_ranks_with_gemini_and_stores_its_verdict(
-    pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, http: respx.MockRouter
+    pipe_settings: Settings,
+    db: sessionmaker[Session],
+    deps: PipelineDeps,
+    http: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A non-Twitch source has no crowd evidence, so only the skim finds moments; under the v4 blend (crowd 0.7) they
+    can never pass, so this storage test ranks with a 0.4/0.6 blend."""
+    from clipforge import pipeline
+    from clipforge.rank.profile import BlendRules, load_profile
+
+    def old_blend(name: str) -> Any:
+        return load_profile(name).model_copy(update={"blend": BlendRules(crowd=0.4, watched=0.6)})
+
+    monkeypatch.setattr(pipeline, "load_profile", old_blend)
     sdk = FakeSDK(default=_answer)
     gemini = GeminiClient(None, ledger=db, app=pipe_settings.app, sdk=sdk, backoff_s=0, sleep=lambda _s: None)
     runner, cuts = fake_runner()
@@ -57,7 +70,7 @@ def test_crowd_finder_ranks_with_gemini_and_stores_its_verdict(
         row = s.scalars(select(CandidateRow)).first()
         assert row is not None
         assert row.found_by == "skim"
-        assert row.weights_version == "gta6-streamer-v3"
+        assert row.weights_version == "gta6-streamer-v4"
         assert row.watched_score is not None
         assert row.crowd_score == 0.0
         assert row.gemini_json is not None

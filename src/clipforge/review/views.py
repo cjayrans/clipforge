@@ -73,15 +73,38 @@ def vision_line(vision: object) -> str:
     return f"{line}. {note}".strip() if note else line
 
 
+WHY_MAX = 300
+
+
+def why_line(cand: CandidateRow) -> str:
+    """'Score 84 · crowd 87 · Gemini 80 — viewer clip 3,412 views "..."; chat x6.2 baseline (...)': why the finder
+    picked it. Empty for candidates without crowd data (older finders)."""
+    if cand.crowd_score is None:
+        return ""
+    no_crowd = cand.found_by == "skim"  # too little crowd data on the VOD: judged on Gemini alone (2026-12-17)
+    parts = [f"Score {cand.score}", "no crowd data" if no_crowd else f"crowd {cand.crowd_score:.0f}"]
+    if cand.watched_score is not None:
+        parts.append(f"Gemini {cand.watched_score:.0f}")
+    line = " · ".join(parts)
+    evidence = str((cand.crowd_json or {}).get("evidence") or "") if isinstance(cand.crowd_json, dict) else ""
+    if evidence and evidence != "none":
+        line += f" — {evidence}"
+    return line if len(line) <= WHY_MAX else line[: WHY_MAX - 1] + "…"
+
+
 def preview_caption(session: Session, settings: Settings, clip: ClipRow) -> str:
-    """Caption under a review video, kept short (Carson, 2026-12-06): campaign, length, the hook, and a warning line
-    only when the ranker flagged something to check (never auto-rejected). The scoring details stay in the database
-    (`moment_line`, `vision_line`, `layout_line` for /status and reports)."""
+    """Caption under a review video, kept short (Carson, 2026-12-06): campaign, length, the hook, why the finder picked
+    it (score and crowd evidence, one line; Carson 2026-12-16), and a warning line only when the ranker flagged
+    something to check (never auto-rejected). The other scoring details stay in the database (`moment_line`,
+    `vision_line`, `layout_line` for /status and reports)."""
     lin = lineage(session, clip)
     cand = lin.candidate
     lines = [f"{lin.campaign.name} · {clip.duration_s:.0f} sec"]
     if cand.hook:
         lines.append(f'Text on screen: "{cand.hook}"')
+    why = why_line(cand)
+    if why:
+        lines.append(why)
     flags = [str(f) for f in cand.review_flags or []]
     if flags:
         lines.append(f"Watch it first: flagged for possible {', '.join(flags)} content.")

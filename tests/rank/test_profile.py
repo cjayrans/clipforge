@@ -23,7 +23,7 @@ def _gta_raw() -> dict:
 
 def test_gta_profile_catalogue_rubric_and_weights() -> None:
     p = load_profile("gta6-streamer")
-    assert p.weights_version == "gta6-streamer-v3"
+    assert p.weights_version == "gta6-streamer-v4"
     assert p.rubric_ids == ["hook", "arc", "arousal", "sendability", "clarity", "density"]
     assert p.weights == {"hook": 0.2, "arc": 0.2, "arousal": 0.2, "sendability": 0.2, "clarity": 0.1, "density": 0.1}
     assert p.archetype_ids == [
@@ -44,6 +44,7 @@ def test_gta_profile_catalogue_rubric_and_weights() -> None:
     assert p.gates.min_score == 40  # unchanged threshold (now on the six-part rubric)
     assert {r.id: r.action for r in p.skip_rules} == {
         "cutscene": "reject",
+        "donation_reaction": "reject",
         "story_reveal": "reject",
         "media_alone": "reject",
         "no_event": "reject",

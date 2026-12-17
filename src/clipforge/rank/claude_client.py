@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -286,6 +286,79 @@ class ClaudeClient:
         except json.JSONDecodeError as exc:
             raise RankError(f"model returned invalid JSON: {exc}") from exc
         return self._result(message, data, attempts)
+
+    def tool_loop(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        run_tool: Callable[[str, dict[str, Any]], str],
+        schema: Mapping[str, Any],
+        max_rounds: int = 8,
+        max_tokens: int = 8000,
+        effort: Effort | None = None,
+        service: str = SERVICE,
+        max_result_chars: int = 8000,
+    ) -> LLMResult:
+        """A read-only tool loop (Ask Clipforge, 2026-12-17) whose final answer is JSON matching `schema`.
+
+        Verified 2026-12-17 (claude-api skill, python tool-use + structured outputs): tools and `output_config.format`
+        may share one request; Sonnet 5.5 rejects forced `tool_choice`, so it is `auto` (and `none` for the last
+        round, which forces an answer); the assistant's full `content` is appended unchanged (thinking blocks go
+        back as they came); results go back as `tool_result` blocks in one user message, `is_error` on a failure.
+        `run_tool(name, input)` returns text; an exception becomes an error result the model sees. Every round is
+        one `_create` (guard, retries, cost rows)."""
+        output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": dict(schema)}}
+        if effort is not None:
+            output_config["effort"] = effort
+        convo: list[dict[str, Any]] = [dict(m) for m in messages]
+        attempts = 0
+        calls: list[str] = []
+        for round_no in range(max_rounds + 1):
+            last = round_no == max_rounds
+            message, n = self._create(
+                service,
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=convo,
+                tools=[dict(t) for t in tools],
+                tool_choice={"type": "none" if last else "auto"},
+                output_config=output_config,
+            )
+            attempts += n
+            if message.stop_reason == "pause_turn":
+                convo.append({"role": "assistant", "content": message.content})
+                continue
+            uses = [b for b in message.content if b.type == "tool_use"]
+            if message.stop_reason == "tool_use" and uses and not last:
+                convo.append({"role": "assistant", "content": message.content})
+                results: list[dict[str, Any]] = []
+                for block in uses:
+                    calls.append(block.name)
+                    try:
+                        out, failed = run_tool(block.name, dict(block.input or {})), False
+                    except Exception as exc:  # noqa: BLE001 - the model sees the error and can try something else
+                        out, failed = f"error: {type(exc).__name__}: {exc}", True
+                    out = out if len(out) <= max_result_chars else out[: max_result_chars - 1] + "…"
+                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out or "(empty)",
+                                    "is_error": failed})  # fmt: skip
+                convo.append({"role": "user", "content": results})
+                continue
+            self._check_stop(message)
+            text = "".join(block.text for block in message.content if block.type == "text").strip()
+            if not text:
+                raise RankError(f"model returned no text (stop_reason={message.stop_reason})")
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise RankError(f"model returned invalid JSON: {exc}") from exc
+            result = self._result(message, data, attempts)
+            result.extra["tool_calls"] = calls
+            return result
+        raise RankError("tool loop ended without an answer")  # pragma: no cover - the last round forbids tools
 
 
 def nullable(schema: Mapping[str, Any]) -> dict[str, Any]:

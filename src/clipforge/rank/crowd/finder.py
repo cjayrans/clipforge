@@ -2,8 +2,10 @@
 distinct top N. Persists nothing except cost rows (through the Gemini client). Entry point `find_moments`.
 
 Final score (0-100) = `blend.crowd` x crowd score + `blend.watched` x watched score (profile, versioned by
-`weights_version`; re-fitted from `cf report moments`). Candidates whose final score is under `gates.min_score` are
-dropped. Overlapping picks (more than half of the shorter) keep the better one.
+`weights_version`; re-fitted from `cf report moments`). A skim moment has no crowd evidence (the skim runs only when
+the VOD has too little crowd data), so its final score is the watched score alone (Carson 2026-12-17). Candidates whose
+final score is under `min_score` (the higher of config and profile bars) are dropped. Overlapping picks (more than
+half of the shorter) keep the better one.
 
 Watching runs `gemini.watch_parallel` candidates at a time (each in a copy of the context, so cost rows keep their
 source and stage). Each candidate ends by `gemini.candidate_limit_s`, and the whole stage by
@@ -28,7 +30,7 @@ from clipforge import costs
 from clipforge.ingest import watchdog
 from clipforge.rank.copy import RankResult
 from clipforge.rank.crowd.clips import ViewerClip
-from clipforge.rank.crowd.crowd import CrowdCandidate, add_skim, merge_crowd, overlaps
+from clipforge.rank.crowd.crowd import CrowdCandidate, add_skim, merge_crowd, overlaps, touches
 from clipforge.rank.crowd.gemini_client import GeminiClient
 from clipforge.rank.crowd.media import Runner
 from clipforge.rank.crowd.skim import PROMPT_NAME as SKIM_PROMPT
@@ -109,7 +111,10 @@ def prompt_tag() -> str:
     return prompt_version_tag(load_prompt(WATCH_PROMPT), load_prompt(SKIM_PROMPT))
 
 
-def blend(crowd: float, watched: float, profile: MomentProfile) -> float:
+def blend(crowd: float, watched: float, profile: MomentProfile, *, origin: str = "crowd") -> float:
+    """The final score. `origin` "skim": no crowd data behind the moment, so Gemini alone decides."""
+    if origin == "skim":
+        return round(watched, 1)
     return round(profile.blend.crowd * crowd + profile.blend.watched * watched, 1)
 
 
@@ -261,7 +266,11 @@ def find_moments(
     t0 = time.monotonic()
     cleaned = clean_messages(chat, bots=bots, rules=rules)
     run.spikes = detect_spikes(cleaned, duration_s, rules, gaps=chat_gaps)
-    crowd = merge_crowd(clips, run.spikes, rules, duration_s=duration_s)
+    # Off-game and used footage leave before the max_candidates cap, so they never take a slot (2026-12-16).
+    crowd = merge_crowd(clips, run.spikes, rules, duration_s=duration_s, exclude=exclude)
+    if exclude:
+        everything = merge_crowd(clips, run.spikes, rules, duration_s=duration_s, cap=False)
+        run.excluded_used = sum(1 for c in everything if touches(c.span, exclude))
     run.stage_s["crowd"] = time.monotonic() - t0
 
     begin = client.clock()
@@ -285,15 +294,11 @@ def find_moments(
             run.stopped = f"skim: {run.skim.stopped}"
         elif run.skim.out_of_time:
             log.warning("skim: time share used after %d chunk(s); the rest of the VOD is not skimmed", run.skim.chunks)
-        crowd = add_skim(
-            crowd, [(p.start_s, p.end_s, p.what) for p in run.skim.proposals], limit=profile.watch.skim_max_candidates
-        )
+        proposals = [
+            (p.start_s, p.end_s, p.what) for p in run.skim.proposals if not touches((p.start_s, p.end_s), exclude)
+        ]
+        crowd = add_skim(crowd, proposals, limit=profile.watch.skim_max_candidates)
     run.stage_s["skim"] = time.monotonic() - t0
-
-    if exclude:  # footage already used by an approved/published clip is never proposed again
-        fresh = [c for c in crowd if not any(overlaps(c.span, e) > 0 for e in exclude)]
-        run.excluded_used = len(crowd) - len(fresh)
-        crowd = fresh
     run.crowd = crowd
     result.windows_built = len(crowd)
 
@@ -311,7 +316,7 @@ def find_moments(
         if w.dropped and w.dropped.startswith(("gemini:", "media:", WATCH_TIMEOUT)):
             result.failed_batches.append(f"watch {w.candidate.start_s:.0f}s: {w.dropped}")
         if w.watched_score is not None:
-            run.finals[id(w)] = blend(w.candidate.score, w.watched_score, profile)
+            run.finals[id(w)] = blend(w.candidate.score, w.watched_score, profile, origin=w.candidate.origin)
     timed_out = sum(1 for w in watched if (w.dropped or "").startswith(WATCH_TIMEOUT))
     if timed_out:
         log.warning("watch: %d of %d candidates dropped as %s", timed_out, len(crowd), WATCH_TIMEOUT)

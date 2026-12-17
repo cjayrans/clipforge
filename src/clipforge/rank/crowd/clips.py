@@ -8,7 +8,6 @@ dropped: we cannot place it). `video_id` is an empty string when the video is no
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -26,11 +25,6 @@ class ViewerClip:
     title: str = ""
     creator: str = ""
     game_id: str = ""  # the Twitch category when the clip was made ("" when not given)
-
-    @property
-    def weight(self) -> float:
-        """log(1 + views): a 10,000-view clip counts more than a 100-view one, but not 100 times more."""
-        return math.log1p(max(self.views, 0))
 
 
 def match_clips(

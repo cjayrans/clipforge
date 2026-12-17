@@ -10,12 +10,14 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from clipforge.db import ChatStreamRow
 from clipforge.ingest.twitch_helix import HelixClient, HelixError, Vod
+from clipforge.rank.crowd import games
 from clipforge.rank.crowd.clips import ViewerClip, fetch_viewer_clips
 from clipforge.rank.crowd.spikes import ChatMessage, load_chat
 
@@ -89,3 +91,22 @@ def gather(
     out.gaps = gaps_on_vod(row.gaps_json, origin)
     out.chat_stream_id = row.id
     return out
+
+
+def off_game_for(
+    game: str, helix: HelixClient | None, inputs: CrowdInputs, timeline: list[Any], duration: float
+) -> tuple[list[tuple[float, float]] | None, str]:
+    """Spans of the VOD outside `game`, or None when none of it was the game (or nothing says which)."""
+    game_id = None
+    if not timeline and helix is not None:
+        try:
+            game_id = helix.game_id(game)
+        except HelixError as exc:
+            return None, f"{game}: category lookup failed ({exc})"
+    origin = inputs.vod.created_at.timestamp() if inputs.vod is not None else None
+    spans, how = games.game_spans(
+        game=game, game_id=game_id, duration_s=duration, timeline=timeline, origin_ts=origin, clips=inputs.clips
+    )
+    if not spans:
+        return None, how
+    return games.off_game(spans, duration), how

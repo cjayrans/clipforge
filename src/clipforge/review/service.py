@@ -111,9 +111,14 @@ async def _shorter_not_wired(clip_id: int) -> str:
     return f"Shorter is not available in this process (`cf bot` wires it). Clip {clip_id} is unchanged."
 
 
+async def _better_moment_not_wired(clip_id: int, stamp: int) -> str:
+    return f"Better moment is not available in this process (`cf bot` wires it). Clip {clip_id} is unchanged."
+
+
 @dataclass
 class ReviewHooks:
-    """New hook / Shorter callbacks (`pipeline.make_review_hooks`): start a re-render and return a status line.
+    """New hook / Shorter / Better moment callbacks (`pipeline.make_review_hooks`): start the work and return a
+    status line.
 
     A re-render must update `clip.rendered_at` and move the clip back through RENDERED -> PENDING_REVIEW, so the old
     approval is stale and the bot sends a fresh preview (docs/contract-requests/ops.md).
@@ -121,3 +126,5 @@ class ReviewHooks:
 
     new_hook: Callable[[int], Awaitable[str]] = field(default=_new_hook_not_wired)
     shorter: Callable[[int], Awaitable[str]] = field(default=_shorter_not_wired)
+    # (clip_id, render stamp): reject the clip and render a different moment of the same VOD
+    better_moment: Callable[[int, int], Awaitable[str]] = field(default=_better_moment_not_wired)

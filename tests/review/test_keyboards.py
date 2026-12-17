@@ -36,9 +36,19 @@ def test_every_reject_reason_has_a_button() -> None:
     assert {d.split(":")[3] for d in data} == {r.value for r in RejectReason}
 
 
-def test_review_keyboard_has_the_four_actions() -> None:
-    actions = [keyboards.decode(d)[0] for d in callback_data(keyboards.review_keyboard(1, 5))]
-    assert actions == [keyboards.APPROVE, keyboards.REJECT, keyboards.NEW_HOOK, keyboards.SHORTER]
+def test_review_keyboard_has_the_five_actions() -> None:
+    data = callback_data(keyboards.review_keyboard(1, 5))
+    actions = [keyboards.decode(d)[0] for d in data]
+    assert actions == [
+        keyboards.APPROVE, keyboards.REJECT, keyboards.NEW_HOOK, keyboards.SHORTER, keyboards.BETTER_MOMENT,
+    ]  # fmt: skip
+    # Better moment rejects the clip, so it carries the render stamp like Approve / Reject (COMPLIANCE #5).
+    assert keyboards.decode(data[-1]) == (keyboards.BETTER_MOMENT, ["1", "5"])
+
+
+def test_better_moment_fits_with_a_real_stamp() -> None:
+    for data in callback_data(keyboards.review_keyboard(999_999_999, 1_900_000_000)):
+        assert len(data.encode()) <= keyboards.MAX_CALLBACK_BYTES
 
 
 @pytest.mark.parametrize("bad", ["", "zz:1", "ap:", "ap::1", "x" * 65, "ap:" + "1" * 70])

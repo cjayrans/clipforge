@@ -10,6 +10,8 @@ import logging
 import re
 import sys
 from collections.abc import Iterable
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 REDACTED = "***"
 
@@ -52,18 +54,38 @@ class RedactingFilter(logging.Filter):
         return True
 
 
-def setup_logging(secrets: Iterable[str] = (), *, level: int = logging.INFO) -> RedactingFilter:
-    """Configure the root logger once per process. Returns the filter (tests use it)."""
+LOG_FILE_BYTES = 5_000_000
+LOG_FILE_BACKUPS = 3
+
+
+def setup_logging(
+    secrets: Iterable[str] = (), *, level: int = logging.INFO, log_file: Path | None = None
+) -> RedactingFilter:
+    """Configure the root logger once per process. Returns the filter (tests use it).
+
+    `log_file` (2026-12-17): a long-running service also writes its log to `data/logs/<service>.log` (rotated,
+    5 MB x 3, same redaction), so the Telegram assistant can read what happened (the bot has no docker socket)."""
     flt = RedactingFilter(secrets)
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    handler.addFilter(flt)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if log_file is not None:
+        try:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            handlers.append(
+                RotatingFileHandler(log_file, maxBytes=LOG_FILE_BYTES, backupCount=LOG_FILE_BACKUPS, encoding="utf-8")
+            )
+        except OSError as exc:  # never stop a service over its log file
+            print(f"log file {log_file} not opened: {exc}", file=sys.stderr)
     root = logging.getLogger()
     for h in list(root.handlers):
         if getattr(h, "_clipforge", False):
             root.removeHandler(h)
-    handler._clipforge = True  # type: ignore[attr-defined]
-    root.addHandler(handler)
+            h.close()
+    for handler in handlers:
+        handler.setFormatter(fmt)
+        handler.addFilter(flt)
+        handler._clipforge = True  # type: ignore[attr-defined]
+        root.addHandler(handler)
     root.setLevel(level)
     # httpx logs full request URLs at INFO; keep it at WARNING so query-string keys never reach the log.
     logging.getLogger("httpx").setLevel(logging.WARNING)

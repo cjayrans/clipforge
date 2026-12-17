@@ -81,6 +81,8 @@ TARGETS: dict[str, Target] = {
     "discover run": Target("crweb.ops", "discover_run", "feat/finder-v3"),
     "discover recheck": Target("crweb.ops", "discover_recheck", "fix/rules-and-long-vods"),
     "report gaps": Target("track.gaps_report", "report_gaps", "feat/finder-v3"),
+    "report picks": Target("track.picks_report", "report_picks", "fix/crowd-first"),
+    "source crowd-replay": Target("rank.crowd.replay", "crowd_replay", "fix/crowd-first"),
     "cr login": Target("crweb.ops", "login", "feat/finder-v3"),
     "cr inspect": Target("crweb.ops", "inspect", "feat/finder-v3"),
     "cr resume": Target("crweb.ops", "resume", "feat/finder-v3"),
@@ -175,6 +177,9 @@ app.add_typer(discover_app, name="discover")
 app.add_typer(cr_app, name="cr")
 
 
+SERVICES = frozenset({"worker", "bot", "chat"})  # long-running services: their log also goes to data/logs
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -185,7 +190,9 @@ def main(
     except ConfigError as exc:
         err.print(f"[red]{exc}[/red]")
         raise typer.Exit(EXIT_CONFIG) from exc
-    setup_logging(settings.secrets.secret_values())
+    service = ctx.invoked_subcommand if ctx.invoked_subcommand in SERVICES else None
+    log_file = settings.data_dir / "logs" / f"{service}.log" if service else None  # read by the Telegram assistant
+    setup_logging(settings.secrets.secret_values(), log_file=log_file)
     ctx.obj = settings
 
 
@@ -296,6 +303,16 @@ def source_shadow_rank(
         ledger_url=ledger_url,
         with_session=False,
     )
+
+
+@source_app.command("crowd-replay")
+def source_crowd_replay(
+    ctx: typer.Context,
+    source_id: int,
+    top: Annotated[int, typer.Option(help="How many crowd moments to list.")] = 15,
+) -> None:
+    """Rerun the finder's crowd stage (viewer clips + chat spikes, no Gemini) on a source and list its top moments."""
+    typer.echo(_delegate(ctx, "source crowd-replay", source_id, top))
 
 
 @source_app.command("retry")
@@ -438,6 +455,16 @@ def report_gaps(
 ) -> None:
     """Campaign rules we could not support, by category, sorted by the money they blocked."""
     typer.echo(_delegate(ctx, "report gaps", since))
+
+
+@report_app.command("picks")
+def report_picks(
+    ctx: typer.Context,
+    since: Annotated[str, typer.Option("--since", help="Window, e.g. 3d, 48h.")] = "3d",
+    source: Annotated[int | None, typer.Option("--source", help="One source (any age) instead.")] = None,
+) -> None:
+    """Why the finder picked each candidate: run summary, scores, crowd evidence, review outcome (read-only)."""
+    typer.echo(_delegate(ctx, "report picks", since, source))
 
 
 @discover_app.command("run")

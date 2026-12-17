@@ -45,7 +45,7 @@ candidates → QA → send previews to Telegram. Stop early once `nightly_candid
 
 ### 4.3 Evening (2026-12-06: Carson only taps; Telegram carries only what he must see)
 1. Overnight the clips are made; one morning line says how many wait for review (or why none, and how many problems
-   were only logged). Carson approves/rejects each preview (Approve / Reject; New hook / Shorter optional).
+   were only logged). Carson approves/rejects each preview (Approve / Reject; New hook / Shorter / Better moment optional).
 2. Around noon (`arm_message_at`) the bot checks each campaign with clips waiting still takes submissions on Content
    Rewards (`cr_preflight`, read only); a closed one (out of budget, paused, not joined) is closed here and its clips
    never post. Then the **Arm** message: "Tonight: N clips ready. Post them?" with **Post tonight** / **Skip tonight**.
@@ -65,7 +65,15 @@ answers in a few plain lines from a guide (`prompts/assistant.md`) and a read-on
 clips, campaigns, last campaign check, recent problems), in Eastern time. When he asks for something it can do (post or skip
 tonight; approve, reject, new hook or shorter for a clip; mark submitted; save a post link; check for new campaigns;
 join one; pause or resume a campaign he paused) it proposes it with a Confirm button, and only his tap runs it
-(`review/actions.py`, the same code as the buttons). When it can't tell, it says to ask Claude Code. Limits: `assistant.max_questions_per_day`, `assistant.daily_cap_usd`.
+(`review/actions.py`, the same code as the buttons). Limits: `assistant.max_questions_per_day`, `assistant.daily_cap_usd`
+($3/day, Carson 2026-12-17).
+
+Since 2026-12-17 it troubleshoots from the chat (Carson is rarely at the laptop): it knows what it sent him (the chat
+log), and looks things up itself before answering (what happened overnight, each job's last run, service logs, a
+clip's or stream's history, why moments were picked, a database check). When something fails overnight it looks
+into it on its own and messages him what broke, what it means tonight and the fix, with Confirm when a fix action
+fits: run tonight's clip-making again, or restart one part (clip-making, the chat bot, the chat recorder). A code
+change still needs Claude Code; it then ends with a short "Paste this to Claude Code" brief.
 
 ### 4.4 Saturday: reconcile (operator, ~30 min)
 `/reconcile` in the bot walks through open submissions: status buttons (Approved / Rejected / Pending / Paid) and an
@@ -104,6 +112,7 @@ of the month: monthly report incl. kill/scale rule status (day-60: <100k paid vi
 | F24 | Chat recording (`cf chat`): read-only anonymous Twitch IRC for the streamers of active campaigns; go-live from Helix Get Streams; gzip JSONL per stream with gaps; an ended stream's VOD is linked and, for `auto_register_vods` campaigns, registered and processed that night. |
 | F25 | Moment finding v3 (profile `finder: crowd_video`): viewer clips (Get Clips matched on `video_id`, `vod_offset`) and chat spikes say where to look, a low-res Gemini skim adds quiet visual moments, Gemini watches each candidate (video + audio, 30 s either side) and decides the cut (trigger first, payoff + 1.5 s, max 45 s); final score = 0.4 crowd + 0.6 watched (profile). The transcript only feeds captions, hooks and evidence. Gemini capped at $2 per VOD and $4 per night. |
 | F26 | Pipeline: a source is processed once; a night without new footage sends one line "No new footage tonight" and makes no paid call; each night prefers a different campaign than the night before; a campaign rule check runs before Telegram approval and again before posting. |
+| F27 | "Better moment" (review button, Carson 2026-12-16): the clip's moment is weak, so reject it (reason boring, with the stamp of the preview watched) and render a different moment of the same VOD: the best stored candidate that shares no footage with any clip already rendered from that VOD (any state); if none is left, search the VOD again with every shown window excluded (per-VOD and Gemini caps apply). The new clip needs its own approval. "New hook" keeps the moment and only changes the text on screen. A failure is sent in plain words and the old clip stays rejected. |
 | F17 | Sources may be a folder link (Google Drive or Dropbox): list the files, register each as a source of that campaign, hash each. No-speech guard: if a transcript has fewer than 20 words per minute, mark the source FAILED with reason `no_speech` and tell the operator instead of ranking it. |
 
 ## 6. Non-functional

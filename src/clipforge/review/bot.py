@@ -36,10 +36,19 @@ from clipforge import heartbeat
 from clipforge.config import Settings
 from clipforge.crweb.ops import make_joiner, make_rechecker
 from clipforge.db import make_engine, make_session_factory, session_scope
+from clipforge.db.health import report_db_io_restart, restart_on_db_io_error
 from clipforge.db.migrate import upgrade
 from clipforge.publish.manual_url import PostUrlError, attach_post_url, submission_for
-from clipforge.review import actions, keyboards
-from clipforge.review.assistant import Answer, make_asker
+from clipforge.review import actions, chatlog, keyboards
+from clipforge.review.assistant import (
+    LIMIT_REACHED,
+    OFF,
+    UNAVAILABLE,
+    Answer,
+    make_asker,
+    make_diagnoser,
+    should_diagnose,
+)
 from clipforge.review.deliver import check_worker_heartbeat, deliver_pending_alerts
 from clipforge.review.discovery import send_pending_confirmations
 from clipforge.review.evening import (
@@ -52,6 +61,7 @@ from clipforge.review.evening import (
 )
 from clipforge.review.notify import Notifier, notifier_from_settings
 from clipforge.review.previews import send_pending_previews, send_pending_vod_proposals
+from clipforge.review.remote import restart_if_requested
 from clipforge.review.service import (
     ReviewHooks,
     StaleAction,
@@ -92,6 +102,8 @@ class BotDeps:
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     # Ask Clipforge (review/assistant.py): (question, the bot message he replied to, now) -> reply. Blocking.
     ask: Callable[[str, str | None, datetime], Answer] | None = None
+    # 2026-12-17: (alert kind, alert text, now) -> a diagnosis Clipforge sends by itself. Blocking.
+    diagnose: Callable[[str, str, datetime], Answer] | None = None
     joiner_factory: Callable[[], Any] | None = None  # actions: join / check campaigns (paced browser)
     rechecker_factory: Callable[[], Any] | None = None
 
@@ -276,6 +288,12 @@ async def _new_hook(deps: BotDeps, parts: list[str], message_id: int | None) -> 
     return Outcome("Working...", clear_keyboard=False, reply=await deps.hooks.new_hook(clip_id))
 
 
+async def _better_moment(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
+    clip_id = keyboards.int_part(parts)
+    stamp = keyboards.int_part(parts, 1)
+    return Outcome("Working...", clear_keyboard=False, reply=await deps.hooks.better_moment(clip_id, stamp))
+
+
 async def _shorter(deps: BotDeps, parts: list[str], message_id: int | None) -> Outcome:
     clip_id = keyboards.int_part(parts)
     return Outcome("Working...", clear_keyboard=False, reply=await deps.hooks.shorter(clip_id))
@@ -354,6 +372,7 @@ ACTION_HANDLERS: dict[str, ActionHandler] = {
     keyboards.REJECT_REASON: _reject,
     keyboards.NEW_HOOK: _new_hook,
     keyboards.SHORTER: _shorter,
+    keyboards.BETTER_MOMENT: _better_moment,
     keyboards.ARM: _arm,
     keyboards.SKIP: _skip,
     keyboards.SUBMITTED: _submitted,
@@ -449,6 +468,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = getattr(message, "text", None)
     if message is None or not text:
         return
+    chatlog.note(deps.settings, "in", text, message_id=getattr(message, "message_id", None), now=deps.clock())
     try:
         with session_scope(deps.factory) as session:
             sub = apply_amount_reply(session, text, deps.clock())
@@ -479,6 +499,7 @@ async def _ask(deps: BotDeps, update: Update, context: ContextTypes.DEFAULT_TYPE
         with contextlib.suppress(Exception):  # "typing..." is a nicety
             await bot.send_chat_action(chat_id=chat.id, action="typing")
     answer = await asyncio.to_thread(deps.ask, text, about, deps.clock())
+    chatlog.note(deps.settings, "out", answer.reply, now=deps.clock())
     if answer.action is None:
         await message.reply_text(answer.reply[:4000])
         return
@@ -493,13 +514,14 @@ async def _ask(deps: BotDeps, update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
 
-SLOW_ACTIONS = frozenset({"check_campaigns", "join_campaign", "new_hook", "shorter"})
+SLOW_ACTIONS = frozenset({"check_campaigns", "join_campaign", "new_hook", "shorter", "better_moment"})
 
 
 def _runtime(deps: BotDeps) -> actions.Runtime:
     return actions.Runtime(
         settings=deps.settings, factory=deps.factory, clock=deps.clock, new_hook=deps.hooks.new_hook,
-        shorter=deps.hooks.shorter, joiner_factory=deps.joiner_factory, rechecker_factory=deps.rechecker_factory,
+        shorter=deps.hooks.shorter, better_moment=deps.hooks.better_moment, joiner_factory=deps.joiner_factory,
+        rechecker_factory=deps.rechecker_factory,
     )  # fmt: skip
 
 
@@ -517,7 +539,7 @@ async def _action_ok(deps: BotDeps, parts: list[str], message_id: int | None) ->
             text = str(exc)
         except Exception:  # noqa: BLE001 - tell him plainly; details in the log
             log.exception("action %s failed", action.kind)
-            text = "That didn't work. Ask Claude Code at the laptop."
+            text = "That didn't work. Ask me what went wrong and I'll look into it."
         with contextlib.suppress(Exception):
             await deps.notifier.send_text(text)
 
@@ -547,21 +569,63 @@ async def background_tick(deps: BotDeps, *, beat: bool) -> None:
     """One pass of the bot's periodic work. Each part is isolated: one failure never stops the others."""
     if beat:
         heartbeat.beat(deps.settings.heartbeat_dir, "bot")
+        try:
+            restart_if_requested(deps.factory, "bot")  # Carson confirmed a restart in Telegram (2026-12-17)
+        except Exception as exc:
+            log.exception("bot background step restart check failed")
+            restart_on_db_io_error(exc, service="bot", heartbeat_dir=deps.settings.heartbeat_dir)
     for name, step in (
         ("previews", lambda: send_pending_previews(deps.factory, deps.settings, deps.notifier)),
-        ("alerts", lambda: deliver_pending_alerts(deps.factory, deps.notifier)),
+        ("alerts", lambda: deliver_pending_alerts(deps.factory, deps.notifier, on_problem=_problem_hook(deps))),
         ("vod proposals", lambda: send_pending_vod_proposals(deps.factory, deps.notifier)),
         ("rule confirmations", lambda: send_pending_confirmations(deps.factory, deps.notifier)),
     ):
         try:
             await step()
-        except Exception:
+        except Exception as exc:
             log.exception("bot background step %s failed", name)
+            restart_on_db_io_error(exc, service="bot", heartbeat_dir=deps.settings.heartbeat_dir)
     try:
         with session_scope(deps.factory) as session:
             check_worker_heartbeat(session, deps.settings, deps.clock())
-    except Exception:
+    except Exception as exc:
         log.exception("bot background step watchdog failed")
+        restart_on_db_io_error(exc, service="bot", heartbeat_dir=deps.settings.heartbeat_dir)
+
+
+def _problem_hook(deps: BotDeps) -> Callable[[str, str, str], None]:
+    """A failure alert was just passed: look into it in the background and tell Carson (once per kind per day)."""
+
+    def hook(kind: str, entity_id: str, detail: str) -> None:
+        if deps.diagnose is None:
+            return
+        with session_scope(deps.factory) as session:
+            if not should_diagnose(session, deps.settings, kind, entity_id, deps.clock()):
+                return
+        task = asyncio.get_running_loop().create_task(_send_diagnosis(deps, kind, detail))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
+
+    return hook
+
+
+async def _send_diagnosis(deps: BotDeps, kind: str, detail: str) -> None:
+    assert deps.diagnose is not None
+    try:
+        answer = await asyncio.to_thread(deps.diagnose, kind, detail, deps.clock())
+        if answer.reply in (UNAVAILABLE, LIMIT_REACHED, OFF):
+            return  # nothing useful to say; the alert itself (if any) already went out
+        text, markup = answer.reply[:4000], None
+        if answer.action is not None:
+            with session_scope(deps.factory) as session:
+                action = actions.describe(session, deps.settings, answer.action)
+                nonce = actions.store_pending(session, action, deps.clock()) if action is not None else None
+            if action is not None and nonce is not None:
+                text = f"{answer.reply[:3500]}\n\nConfirm: {action.summary}"
+                markup = keyboards.action_keyboard(nonce)
+        await deps.notifier.send_text(text, markup)
+    except Exception:  # noqa: BLE001 - a diagnosis is a bonus; the failure is logged and alerted already
+        log.exception("diagnosis of %s failed", kind)
 
 
 async def _background(app: Application) -> None:  # type: ignore[type-arg]
@@ -630,6 +694,7 @@ def build_application(
         notifier=notifier or notifier_from_settings(settings),
         hooks=hooks or ReviewHooks(),
         ask=make_asker(settings, factory) if settings.app.assistant.enabled else None,
+        diagnose=make_diagnoser(settings, factory) if settings.app.assistant.enabled else None,
         joiner_factory=lambda: make_joiner(settings, factory),
         rechecker_factory=lambda: make_rechecker(settings, factory),
     )
@@ -643,6 +708,8 @@ def run_bot(settings: Settings, *, hooks: ReviewHooks | None = None) -> None:
     engine = make_engine(settings.database_url)
     try:
         factory = make_session_factory(engine)
+        with session_scope(factory) as session:
+            report_db_io_restart(session, settings.heartbeat_dir, "bot")
         if hooks is None:
             from clipforge.pipeline import make_review_hooks  # lazy: the pipeline imports review modules
 
