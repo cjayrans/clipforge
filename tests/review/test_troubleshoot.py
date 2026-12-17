@@ -92,6 +92,38 @@ def test_every_tool_runs_read_only_on_an_empty_system(secret_settings: Settings,
         assert not any(w in d["name"] for w in ("like", "follow", "comment", "dm"))  # COMPLIANCE #8
 
 
+def _union_params(schema: object) -> int:
+    """Parameters whose type is a union (anyOf or a type list), counted the way the API's 16-limit counts them."""
+    if isinstance(schema, list):
+        return sum(_union_params(x) for x in schema)
+    if not isinstance(schema, dict):
+        return 0
+    n = sum(1 for p in schema.get("properties", {}).values() if "anyOf" in p or isinstance(p.get("type"), list))
+    return n + sum(_union_params(v) for v in schema.values() if isinstance(v, (dict, list)))
+
+
+def test_the_request_stays_under_the_api_union_parameter_limit() -> None:
+    """2026-12-17: 19 nullable parameters across the tools and the answer schema made every question a 400
+    ("too many parameters with union types ... limit: 16"); Carson saw "the AI service didn't respond"."""
+    from clipforge.review.assistant import SCHEMA
+
+    total = _union_params([d["input_schema"] for d in tools.definitions()]) + _union_params(SCHEMA)
+    assert total <= 16
+    assert _union_params([d["input_schema"] for d in tools.definitions()]) == 0
+
+
+def test_zero_and_empty_tool_arguments_mean_the_defaults(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+    run = tools.make_runner(secret_settings, db, NOW)
+    for t in tools.TOOLS:
+        props = t.definition()["input_schema"]["properties"]
+        args = {k: (0 if v.get("type") == "integer" else "") for k, v in props.items() if "enum" not in v}
+        if t.name in ("clip_detail", "source_detail"):
+            continue
+        if t.name == "service_log":
+            args["service"] = "worker"
+        assert run(t.name, args)
+
+
 def test_the_log_tool_filters_by_time_and_text_and_hides_secrets(secret_settings: Settings) -> None:
     logs = secret_settings.data_dir / "logs"
     logs.mkdir(parents=True)

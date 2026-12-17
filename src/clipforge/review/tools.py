@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from clipforge.config import Settings
 from clipforge.db import CandidateRow, ClipRow, EventRow, SourceRow, session_scope
-from clipforge.rank.claude_client import nullable, strict_object
+from clipforge.rank.claude_client import strict_object
 from clipforge.review import chatlog
 
 MAX_CHARS = 6000
@@ -53,7 +53,7 @@ def _at(settings: Settings, when: datetime | None) -> str:
 
 def _int(args: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
     v = args.get(key)
-    return max(lo, min(hi, int(v))) if isinstance(v, (int, float)) else default
+    return max(lo, min(hi, int(v))) if isinstance(v, (int, float)) and v > 0 else default  # 0 = default
 
 
 # --------------------------------------------------------------------------------------------------
@@ -232,8 +232,11 @@ def _campaigns(s: Session, settings: Settings, now: datetime, _a: dict[str, Any]
     return "\n".join(snapshot_campaigns(s, settings))
 
 
-_INT = nullable({"type": "integer"})
-_STR = nullable({"type": "string"})
+# Not nullable: the API allows at most 16 union-typed (nullable) parameters across all strict tools and the answer
+# schema together (400 "Schemas contains too many parameters with union types", 2026-12-17: we had 19). Every tool
+# parameter is required; 0 or "" means "use the default".
+_INT = {"type": "integer", "description": "0 = default"}
+_STR = {"type": "string", "description": "empty = any / default"}
 
 TOOLS: tuple[Tool, ...] = (
     Tool("status", "Current state: posting mode, services alive, spend, pause, tonight's evening.", {}, _status),
