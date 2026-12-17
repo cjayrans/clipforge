@@ -476,6 +476,30 @@ class GeminiClient:
             with self._lock:
                 self._inflight_usd -= est_usd
 
+    def ping(self, model: str) -> dict[str, Any]:
+        """`cf selftest` (2026-12-17): one tiny text-only structured call through the same guard, retries, Free Tier
+        check and cost record as the real ones, to prove the key, the paid tier and the model name work. ~$0.001."""
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+        est = self.estimate_usd(model, 50, 200)
+        with self._lock, session_scope(self.ledger) as s:
+            costs.gemini_guard(s, self.app, estimate_usd=est)
+        body: dict[str, Any] = {
+            "model": model,
+            "input": [{"type": "text", "text": 'Reply with {"ok": true}.'}],
+            "response_format": {"type": "text", "mime_type": "application/json", "schema": schema},
+            "generation_config": {"thinking_level": self.app.gemini.thinking_level, "max_output_tokens": 200},
+            "store": False,
+        }
+        interaction = self._call(lambda left: self.sdk.interactions.create(**body, timeout=left))
+        self._record_usage(model, interaction)
+        status = str(getattr(interaction, "status", "completed") or "completed")
+        if status != "completed":
+            raise GeminiError(f"Gemini interaction ended with status {status!r}")
+        data = json.loads(getattr(interaction, "output_text", None) or "{}")
+        if not isinstance(data, dict):
+            raise GeminiError("Gemini JSON is not an object")
+        return data
+
     def _generate(
         self,
         model: str,

@@ -138,6 +138,8 @@ def _choose_layout(
                 t0 = time.monotonic()
                 presence = presence_fn(req.source_path, facecam_box, req.start_s, req.end_s)
                 timings["facecam_presence"] = round(time.monotonic() - t0, 2)
+                if presence.variation is not None:  # a measurement, not a time: kept here so schemas.py stays as is
+                    timings["face_variation"] = round(presence.variation, 2)  # data for tuning MIN_FACE_VARIATION
                 if presence.face is None or presence.ratio < layouts.STACKED_MIN_FACE_RATIO:
                     detail = f" ({presence.problem})" if presence.problem else ""
                     raise layouts.LayoutUnavailable(

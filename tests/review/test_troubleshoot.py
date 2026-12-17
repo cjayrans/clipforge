@@ -242,15 +242,26 @@ def test_the_worker_runs_a_requested_rerun(
     secret_settings: Settings, db: sessionmaker[Session], engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran: list[str] = []
-    monkeypatch.setattr(worker, "job_nightly_pipeline", lambda ctx: ran.append("night"))
-    ctx = worker.WorkerContext(settings=secret_settings, factory=db, notifier=FakeNotifier(), clock=lambda: NOW)
+    monkeypatch.setattr(worker, "job_nightly_pipeline", lambda ctx, rerun=False: ran.append(f"night rerun={rerun}"))
+    notifier = FakeNotifier()
+    ctx = worker.WorkerContext(settings=secret_settings, factory=db, notifier=notifier, clock=lambda: NOW)
     worker.job_rerun_watch(ctx)
     assert ran == []
     with session_scope(db) as s:
         remote.request_rerun(s, NOW)
     worker.job_rerun_watch(ctx)
     worker.job_rerun_watch(ctx)
-    assert ran == ["night"]
+    assert ran == ["night rerun=True"]
+    # asked again while a run is going: told so, not silently dropped
+    with session_scope(db) as s:
+        remote.request_rerun(s, NOW)
+    assert worker._NIGHT_LOCK.acquire(blocking=False)
+    try:
+        worker.job_rerun_watch(ctx)
+    finally:
+        worker._NIGHT_LOCK.release()
+    assert ran == ["night rerun=True"]
+    assert notifier.texts[-1].startswith("A clip-making run is already going")
 
 
 # --- Clipforge starts the diagnosis itself -------------------------------------------------------------------------

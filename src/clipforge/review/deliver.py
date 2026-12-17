@@ -111,6 +111,7 @@ def morning_summary_text(
     no_credit: bool = False,
     new_since: datetime | None = None,
     failed: str | None = None,
+    rerun: bool = False,
 ) -> str:
     """One line after the nightly run (Carson, 2026-12-06): how many clips wait for review, why there are none, and
     how many problems were only logged (alerts kept out of Telegram). `no_credit`: the Anthropic account ran out of
@@ -118,7 +119,8 @@ def morning_summary_text(
 
     2026-12-17: "new" counts only clips that reached review since `new_since` (the run's start; default `since`).
     Clips from earlier nights still waiting are named as such (their videos are higher up in the chat). `failed`: the
-    run crashed (a plain reason); the summary says so instead of "nothing good enough"."""
+    run crashed (a plain reason); the summary says so instead of "nothing good enough". `rerun`: Carson started this run
+    from Telegram during the day, so it is "this run", not "tonight's run"."""
     from sqlalchemy import func
 
     from clipforge.db import CampaignRow, ClipRow
@@ -148,7 +150,8 @@ def morning_summary_text(
     ]
     problems = sum(1 for k in logged if k in alerts.PROBLEM_KINDS)
     if failed is not None:
-        line = f"Tonight's run failed, so no new clips: {failed}. I'm checking why (next message)."
+        run = "This run" if rerun else "Tonight's run"
+        line = f"{run} failed, so no new clips: {failed}. I'm checking why (next message)."
         problems = 0  # the failure is the news; its diagnosis follows
     elif new:
         line = f"{new} new clip{'s' if new != 1 else ''} below. Tap Approve on the ones you want posted tonight."
@@ -167,8 +170,9 @@ def morning_summary_text(
         line += f"\n{waiting} clip{plural} from earlier still {verb} for you: type /queue to see them."
     if problems:
         plural = "s" if problems != 1 else ""
+        when = "during the run" if rerun else "overnight"
         line += (
-            f"\n{problems} thing{plural} went wrong overnight. Nothing for you to do; "
+            f"\n{problems} thing{plural} went wrong {when}. Nothing for you to do; "
             "if this shows up every day, ask me what happened."
         )
     return line

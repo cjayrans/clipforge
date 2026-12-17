@@ -112,9 +112,39 @@ def test_daily_limits(secret_settings: Settings, db: sessionmaker[Session]) -> N
         assert assistant.limit_reason(s, secret_settings, NOW) is not None  # $ cap
 
 
-def test_an_api_failure_is_one_plain_line(secret_settings: Settings, db: sessionmaker[Session]) -> None:
+def test_a_busy_service_is_one_plain_line(secret_settings: Settings, db: sessionmaker[Session]) -> None:
     fake = FakeAnthropic(default=lambda _b: error(500))
-    assert ask(secret_settings, db, fake, "hello?").reply == assistant.UNAVAILABLE
+    assert ask(secret_settings, db, fake, "hello?").reply == assistant.BUSY
+    with session_scope(db) as s:
+        assert not s.scalars(select(EventRow).where(EventRow.to_state == alerts.ASSISTANT_FAILED)).all()
+
+
+def test_a_refused_request_says_it_is_our_bug_and_raises_an_alert(
+    secret_settings: Settings, db: sessionmaker[Session]
+) -> None:
+    """2026-12-17: the API refused every question (too many union-typed parameters) and Carson was told "the AI
+    service didn't respond, try again in a minute", which no retry could fix."""
+    msg = "Schemas contains too many parameters with union types"
+    fake = FakeAnthropic(default=lambda _b: error(400, "invalid_request_error", msg))
+    reply = ask(secret_settings, db, fake, "run tonight's clips now").reply
+    assert reply.startswith("Something on my side is broken")
+    assert "Paste this to Claude Code:" in reply
+    assert "too many parameters with union types" in reply
+    with session_scope(db) as s:
+        rows = s.scalars(select(EventRow).where(EventRow.to_state == alerts.ASSISTANT_FAILED)).all()
+        assert len(rows) == 1
+        assert "union types" in rows[0].detail
+        assert assistant.load_history(s, NOW) == []  # a failed turn is not kept as conversation
+
+
+def test_failure_replies_by_kind() -> None:
+    from clipforge import costs
+
+    assert assistant.failure_reply(costs.AnthropicOutOfCredit("x")) == (assistant.NO_CREDIT, False)
+    assert assistant.failure_reply(costs.SpendCapReached(100.0, 100.0)) == (assistant.SPEND_CAP, False)
+    text, broken = assistant.failure_reply(KeyError("reply"))
+    assert broken
+    assert "KeyError" in text
 
 
 def _deps(settings: Settings, db: sessionmaker[Session], seen: list[tuple[str, str | None]]) -> BotDeps:

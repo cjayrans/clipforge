@@ -49,6 +49,8 @@ CAMPAIGN_CLOSED = "campaign_closed"  # Content Rewards stopped taking clips (out
 NO_NEW_FOOTAGE = "no_new_footage"
 GEMINI_FREE_TIER = "gemini_free_tier"  # the Gemini key is on the Free Tier: Gemini stopped for the night
 DB_IO_ERROR = "db_io_error"  # a service could not read the database and restarted itself (db/health.py)
+ASSISTANT_FAILED = "assistant_failed"  # the Telegram assistant hit a bug (its reply already told Carson)
+SELFTEST_FAILED = "selftest_failed"  # `cf selftest` after a deploy: a live service check failed
 ANTHROPIC_NO_CREDIT = "anthropic_no_credit"  # the Anthropic account's credit is used up: Claude stopped for the day
 
 # What reaches Telegram (2026-12-06, Carson: only what he must see, in plain words). Every other kind is stored as an
@@ -67,6 +69,7 @@ TELEGRAM_KINDS: dict[str, str | None] = {
     RERENDER_FAILED: "Couldn't make a new version of that clip. The video you already have still works: tap Approve "
     "or Reject on it.",
     BETTER_MOMENT_FAILED: None,  # pipeline.finish_better_moment writes a plain message
+    SELFTEST_FAILED: None,  # selftest.py writes the plain list of what failed
     DB_IO_ERROR: "Clipforge couldn't read its database and restarted itself to fix it. I'm checking that "
     "everything works again (next message).",
     "host_refused": "A footage link was refused: we never download from YouTube, Kick or other platforms. "
@@ -77,6 +80,8 @@ PROBLEM_KINDS = frozenset(
     {
         JOB_FAILED,
         DB_IO_ERROR,
+        ASSISTANT_FAILED,
+        SELFTEST_FAILED,
         PIPELINE_STAGE_FAILED,
         RANK_EMPTY,
         RENDER_FAILED,

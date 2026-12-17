@@ -16,7 +16,7 @@ define cf
 	fi
 endef
 
-.PHONY: help up down logs status build test test-slow lint typecheck fmt costs resume backup weekly-report \
+.PHONY: help up selftest down logs status build test test-slow lint typecheck fmt costs resume backup weekly-report \
 	export-reconcile import-reconcile fixtures
 
 help:
@@ -24,8 +24,12 @@ help:
 
 # --- Docker lifecycle ---------------------------------------------------------------------------------
 
-up: ## Build and start worker + bot in the background
-	$(COMPOSE) up -d --build
+up: ## Build and start the services, wait until healthy, then run the live self-test
+	$(COMPOSE) up -d --build --wait
+	$(COMPOSE) exec -T worker cf selftest
+
+selftest: ## Live checks of every real service (posts nothing, messages no one; alerts on a failure)
+	$(COMPOSE) exec -T worker cf selftest
 
 down: ## Stop both services
 	$(COMPOSE) down

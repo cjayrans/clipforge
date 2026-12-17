@@ -51,6 +51,8 @@ def screen_listing(listing: Listing, cfg: DiscoveryConfig, ours: Sequence[Platfo
     pool = listing.is_pool and cfg.accept_pools  # split by views: no rate to compare (2026-12-08)
     if listing.kind not in ("cpm", "") and not pool:
         reasons.append(f"{listing.kind} campaign (only per-view campaigns)")
+    if listing.category.strip().lower() in {c.strip().lower() for c in cfg.exclude_categories}:
+        reasons.append(f"category {listing.category!r} is never stream clipping (discovery.exclude_categories)")
     if listing.requires_application:
         reasons.append("requires an application")
     shared = [p for p in listing.platforms if p in {o.value for o in ours}]

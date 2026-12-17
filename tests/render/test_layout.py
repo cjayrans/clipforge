@@ -344,6 +344,19 @@ def test_stacked_with_a_live_face_in_gameplay(tmp_path: Path, app_config: AppCon
     assert fakes.render(stacked_request(tmp_path), app_config).layout == "stacked"
 
 
+@pytest.mark.parametrize("variation", [5.7, 5.9])
+def test_a_calm_live_streamer_still_gets_the_facecam_layout(
+    tmp_path: Path, app_config: AppConfig, variation: float
+) -> None:
+    """2026-12-17: two real YourRAGE moments (a streamer and a guest talking calmly) scored 5.7 and 5.9 and were
+    refused under the old 6.0 cut-off; a still photo of the same faces scored 0.4-0.9. The score is recorded."""
+    fakes = Fakes()
+    fakes.presence = Presence(ratio=1.0, samples=60, face=FACE_IN_CROP, variation=variation, fullcam_ratio=0.0)
+    m = fakes.render(stacked_request(tmp_path), app_config)
+    assert m.layout == "stacked"
+    assert m.timings["face_variation"] == variation
+
+
 def test_stacked_is_skipped_when_the_face_could_not_be_checked_for_movement(
     tmp_path: Path, app_config: AppConfig
 ) -> None:

@@ -185,6 +185,12 @@ class DiscoveryConfig(_Strict):
         default_factory=lambda: ["Streamer", "Gaming", "Entertainment", "Twitch", "Content Creator", "PC Gaming"],
         description="Directory categories whose campaigns get the Twitch category check.",
     )
+    exclude_categories: list[str] = Field(
+        default_factory=lambda: ["Music", "Sound Campaign"],
+        description="Directory categories that are never stream clipping (song and sound promotions), filtered for "
+        "free from the card before any page or Sonnet read (2026-12-17: 15 of the 19 campaigns re-read every 2 hours "
+        "at ~$2 a day were in these categories).",
+    )
     max_pages: int = Field(default=10, ge=1, le=30, description="Pages followed per directory URL (100 cards each).")
     accept_pools: bool = Field(
         default=False,

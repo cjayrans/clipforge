@@ -51,7 +51,11 @@ CLUSTER_TOL_FRAC = 0.04  # of the frame width, between face centres
 MIN_HIT_RATIO = 0.6  # of the gameplay samples
 MIN_HITS = 3
 MIN_GAMEPLAY_FRAMES = 8
-MIN_FACE_VARIATION = 6.0  # grey levels: mean per-pixel std of the brightness-normalised face region over frames
+# Grey levels: mean per-pixel std of the brightness-normalised face region over frames. Measured 2026-12-17 on real
+# YourRAGE footage with `face_presence`: a still photo of the face encoded as video 0.4-0.9 (x264 crf 23-30); a live
+# streamer talking calmly 5.7-5.9 (two moments the old 6.0 wrongly refused); live reactions 14-33. 2.5 keeps ~3x
+# margin over a picture and stays well under the calmest live face.
+MIN_FACE_VARIATION = 2.5
 VARIATION_SIZE = 32
 WORK_SCALE = 0.5  # grey frames kept for the variation check are half size
 CLIP_SCENE_FRAMES = 8

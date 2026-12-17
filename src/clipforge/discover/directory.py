@@ -34,7 +34,9 @@ BASE = "https://contentrewards.com"
 USER_AGENT = "Mozilla/5.0 (compatible; clipforge-discovery/1.0; one operator, a few pages a night)"
 TIMEOUT_S = 20.0
 # Live counters on a campaign page (see Detail.rules_hash): "3h ago" / "12 minutes ago", then "1,234", "$3.2K", "12m".
-_AGO_RE = re.compile(r"\d[\d,.]*\s*[a-z]{0,7}\s+ago\b", re.IGNORECASE)
+# Also "an hour ago", "a day ago", "yesterday", "just now" (no digit: number masking alone missed them, so a page read
+# at 15:00 and at 17:00 hashed differently and was paid for again; 2026-12-17).
+_AGO_RE = re.compile(r"(?:\d[\d,.]*|\ban?\b|\bone\b)\s*[a-z]{0,7}\s+ago\b|\byesterday\b|\bjust now\b", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"\d[\d,.]*[kmb]?\b", re.IGNORECASE)
 _PUSH_RE = re.compile(r'self\.__next_f\.push\(\[\d+,\s*("(?:[^"\\]|\\.)*")\]\)')
 

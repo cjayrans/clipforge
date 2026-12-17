@@ -470,6 +470,27 @@ def test_rules_hash_ignores_live_counters_but_not_rules_or_rates() -> None:
     assert rules_hash(before) == rules_hash(after)
     assert rules_hash(_b_page("", description=BAD + " No reuploads.")) != rules_hash(_b_page(""))
     assert rules_hash(_b_page("", rate=200)) != rules_hash(_b_page(""))  # a pay change is read again
+    # 2026-12-17: time phrases without a digit changed between runs too
+    for a, b in (("an hour ago", "2 hours ago"), ("a day ago", "yesterday"), ("just now", "5 minutes ago")):
+        assert rules_hash(_b_page(f"<span>Launched {a}</span>")) == rules_hash(_b_page(f"<span>Launched {b}</span>"))
+
+
+def test_music_and_sound_categories_are_screened_for_free() -> None:
+    """2026-12-17: 15 of the 19 campaigns read with Sonnet every 2 hours (~$2 a day) were song or sound promotions in
+    the directory's Music / Sound Campaign categories, which are never stream clipping."""
+    from dataclasses import replace
+
+    from clipforge.config import DiscoveryConfig
+    from clipforge.discover.filter import screen_listing
+    from clipforge.schemas import Platform
+
+    lst = parse_directory(directory(card("b")))[0]
+    cfg = DiscoveryConfig()
+    assert not any("never stream clipping" in r for r in screen_listing(lst, cfg, [Platform.TIKTOK]).reasons)
+    for category in ("Music", "sound campaign"):
+        screen = screen_listing(replace(lst, category=category), cfg, [Platform.TIKTOK])
+        assert not screen.ok
+        assert any("never stream clipping" in r for r in screen.reasons)
 
 
 def test_a_page_whose_live_counters_changed_is_not_extracted_again(

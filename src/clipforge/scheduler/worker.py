@@ -28,7 +28,10 @@ from __future__ import annotations
 import contextlib
 import importlib
 import logging
+import os
 import signal
+import tempfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -112,11 +115,13 @@ def job_rerun_watch(ctx: WorkerContext) -> None:
     with session_scope(ctx.factory) as session:
         if not take_rerun(session):
             return
-        if nightly_running(session, ctx.clock()):
-            log.info("rerun_watch: the nightly run is already going; request dropped")
-            return
+        busy = _NIGHT_LOCK.locked() or nightly_running(session, ctx.clock())
+    if busy:
+        log.info("rerun_watch: a clip-making run is already going; request dropped")
+        run_sync(ctx.notifier.send_text("A clip-making run is already going, so I didn't start another one."))
+        return
     log.info("rerun_watch: running the nightly pipeline now (asked from Telegram)")
-    job_nightly_pipeline(ctx)
+    job_nightly_pipeline(ctx, rerun=True)
 
 
 def job_slot_dispatcher(ctx: WorkerContext) -> None:
@@ -188,11 +193,63 @@ def job_vod_discovery(ctx: WorkerContext) -> None:
     log.info("vod_discovery: %d new proposal(s)", made)
 
 
-def job_nightly_pipeline(ctx: WorkerContext) -> None:
+_NIGHT_LOCK = threading.Lock()  # one clip-making run at a time in the worker (scheduled 1 am run or a Telegram rerun)
+
+
+def job_nightly_pipeline(ctx: WorkerContext, *, rerun: bool = False) -> None:
     run_once = resolve_optional("clipforge.pipeline", "run_once")
     if run_once is None:
         log.info("nightly_pipeline: clipforge.pipeline.run_once is not available yet (Phase 2); skipping")
         return
+    if not _NIGHT_LOCK.acquire(blocking=False):
+        # 2026-12-17: a rerun Carson started in the afternoon may still be going at 1 am; never run two at once.
+        log.warning("nightly_pipeline: another clip-making run is still going; this one is skipped")
+        run_sync(ctx.notifier.send_text(
+            "Skipped this clip-making run: the one started earlier is still going. Its clips come when it finishes."
+        ))  # fmt: skip
+        return
+    path = run_marker_path(ctx.settings)
+    try:
+        _write_marker(path, {"started": ctx.clock().astimezone(UTC).isoformat(timespec="seconds"), "rerun": rerun})
+        _nightly(ctx, run_once, rerun=rerun)
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        _NIGHT_LOCK.release()
+
+
+RUN_MARKER = "clip_run.json"
+
+
+def run_marker_path(settings: Settings) -> Path:
+    """Present while a clip-making run is going (the Telegram assistant's status reads it, 2026-12-17: without it the
+    assistant took the busy rerun job for a stuck one). Removed when the run ends and at worker start."""
+    return settings.heartbeat_dir / RUN_MARKER
+
+
+def _write_marker(path: Path, data: dict[str, Any]) -> None:
+    import json
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+    except OSError:
+        log.warning("could not write the clip-making run marker", exc_info=True)
+
+
+def clear_stale_night_flag(session: Session) -> None:
+    """At worker start no clip-making run can be going in this process: a `nightly_running` flag left by a run the
+    restart killed would otherwise block Better moment for up to 6 hours."""
+    from clipforge.db import FlagRow
+    from clipforge.pipeline import NIGHT_RUNNING_FLAG
+
+    row = session.get(FlagRow, NIGHT_RUNNING_FLAG)
+    if row is not None:
+        log.warning("worker start: clearing the nightly_running flag left by an interrupted run (%s)", row.value)
+        session.delete(row)
+
+
+def _nightly(ctx: WorkerContext, run_once: Callable[..., Any], *, rerun: bool) -> None:
     started = ctx.clock()
     failed: str | None = None
     try:
@@ -208,11 +265,13 @@ def job_nightly_pipeline(ctx: WorkerContext) -> None:
             with session_scope(ctx.factory) as session:
                 no_credit = costs.anthropic_no_credit_today(session, ctx.settings.app, now=ctx.clock())
                 text = morning_summary_text(
-                    session, started - timedelta(hours=4), no_credit=no_credit, new_since=started, failed=failed
-                )
+                    session, started - timedelta(hours=4), no_credit=no_credit, new_since=started, failed=failed,
+                    rerun=rerun,
+                )  # fmt: skip
         except Exception:  # the database itself may be what failed: still tell Carson
             log.exception("nightly_pipeline: morning summary from the database failed")
-            text = f"Tonight's run failed, so no new clips: {failed or 'unknown error'}. I'm checking why."
+            run = "This run" if rerun else "Tonight's run"
+            text = f"{run} failed, so no new clips: {failed or 'unknown error'}. I'm checking why."
         run_sync(ctx.notifier.send_text(text))
 
 
@@ -424,31 +483,68 @@ def jobs_path(settings: Settings) -> Path:
     return settings.heartbeat_dir / JOBS_FILE
 
 
-def note_job(settings: Settings, job_id: str, at: datetime, *, error: str | None = None) -> None:
-    """Each job's last run and outcome (2026-12-17, for the Telegram assistant's `jobs` tool). A file the worker alone
-    writes (atomic replace), not the database: a job that just failed on the database must still be noted."""
+_JOBS_LOCK = threading.Lock()  # APScheduler runs jobs in a thread pool: two can finish at the same moment
+STARTED_KEY = "_worker_started"
+
+
+def _read_jobs(path: Path) -> dict[str, Any]:
     import json
 
-    path = jobs_path(settings)
+    if not path.is_file():
+        return {}
     try:
-        data = json.loads(path.read_text()) if path.is_file() else {}
-        if not isinstance(data, dict):
-            data = {}
-        entry = {"at": at.astimezone(UTC).isoformat(timespec="seconds"), "ok": error is None}
-        if error is not None:
-            entry["error"] = error[:400]
-        elif isinstance(data.get(job_id), dict) and data[job_id].get("last_error"):
-            entry["last_error"] = data[job_id]["last_error"]
-            entry["last_error_at"] = data[job_id].get("last_error_at")
-        if error is not None:
-            entry["last_error"], entry["last_error_at"] = error[:400], entry["at"]
-        data[job_id] = entry
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=0, sort_keys=True))
-        tmp.replace(path)
-    except Exception:  # noqa: BLE001 - bookkeeping only
-        log.debug("could not note job %s", job_id, exc_info=True)
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        log.warning("jobs record %s was unreadable; starting it again", path.name)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_jobs(path: Path, data: dict[str, Any]) -> None:
+    import json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".jobs-", suffix=".tmp")  # unique per write
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=0, sort_keys=True))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def note_worker_started(settings: Settings, at: datetime) -> None:
+    with _JOBS_LOCK:
+        try:
+            data = _read_jobs(jobs_path(settings))
+            data[STARTED_KEY] = at.astimezone(UTC).isoformat(timespec="seconds")
+            _write_jobs(jobs_path(settings), data)
+        except Exception:  # noqa: BLE001 - bookkeeping only
+            log.warning("could not note the worker start", exc_info=True)
+
+
+def note_job(settings: Settings, job_id: str, at: datetime, *, error: str | None = None) -> None:
+    """Each job's last run and outcome (2026-12-17, for the Telegram assistant's `jobs` tool). A file the worker alone
+    writes, not the database: a job that just failed on the database must still be noted. One lock and a unique temp
+    file per write: the first version shared one temp file and two jobs finishing together corrupted it (2026-12-17);
+    a damaged file is started again instead of blocking every later write."""
+    path = jobs_path(settings)
+    with _JOBS_LOCK:
+        try:
+            data = _read_jobs(path)
+            entry: dict[str, Any] = {"at": at.astimezone(UTC).isoformat(timespec="seconds"), "ok": error is None}
+            if error is not None:
+                entry["error"] = error[:400]
+                entry["last_error"], entry["last_error_at"] = error[:400], entry["at"]
+            elif isinstance(data.get(job_id), dict) and data[job_id].get("last_error"):
+                entry["last_error"] = data[job_id]["last_error"]
+                entry["last_error_at"] = data[job_id].get("last_error_at")
+            data[job_id] = entry
+            _write_jobs(path, data)
+        except Exception:  # noqa: BLE001 - bookkeeping only, but visible
+            log.warning("could not note job %s", job_id, exc_info=True)
 
 
 def guarded(ctx: WorkerContext, spec: JobSpec) -> Callable[[], None]:
@@ -505,8 +601,12 @@ def run_worker(settings: Settings) -> None:
         else:
             log.info("worker starting (publish mode %s)", mode)
         heartbeat.beat(settings.heartbeat_dir, "worker")
+        note_worker_started(settings, ctx.clock())
+        with contextlib.suppress(OSError):
+            run_marker_path(settings).unlink()  # a run the restart killed is not going any more
         with session_scope(ctx.factory) as session:
             report_db_io_restart(session, settings.heartbeat_dir, "worker")
+            clear_stale_night_flag(session)
 
         def stop(_signum: int, _frame: object) -> None:
             log.info("worker stopping")

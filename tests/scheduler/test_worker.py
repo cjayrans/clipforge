@@ -273,6 +273,86 @@ def test_a_crashed_nightly_run_says_so_in_the_morning_summary(
     assert "below" not in text
 
 
+def test_two_clip_making_runs_never_overlap(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-17: a rerun Carson starts in the afternoon may still be going when the 1 am job fires."""
+    import threading
+
+    started, release, runs = threading.Event(), threading.Event(), []
+
+    def slow(_s: Settings) -> None:
+        runs.append(1)
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(pipeline, "run_once", slow, raising=False)
+    ctx = make_ctx(settings, engine, notifier)
+    first = threading.Thread(target=worker.job_nightly_pipeline, args=(ctx,), kwargs={"rerun": True})
+    first.start()
+    assert started.wait(5)
+    worker.job_nightly_pipeline(ctx)  # the scheduled run while the rerun is going
+    release.set()
+    first.join(5)
+    assert runs == [1]
+    assert any(t.startswith("Skipped this clip-making run") for t in notifier.texts)
+    assert notifier.texts[-1].startswith("No clips today")  # the rerun's own summary still arrives
+
+
+def test_a_failed_rerun_is_called_this_run(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(_s: Settings) -> None:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(pipeline, "run_once", boom, raising=False)
+    with pytest.raises(RuntimeError):
+        worker.job_nightly_pipeline(make_ctx(settings, engine, notifier), rerun=True)
+    assert notifier.texts[-1].startswith("This run failed, so no new clips")
+
+
+def test_the_jobs_record_survives_jobs_finishing_together(settings: Settings) -> None:
+    """2026-12-17: two jobs finishing at once shared one temp file, corrupted jobs.json, and every later note was
+    silently dropped, so the assistant said no job had run."""
+    import json
+    import threading
+
+    at = datetime(2026, 12, 17, 21, 0, tzinfo=UTC)
+    threads = [threading.Thread(target=worker.note_job, args=(settings, f"job{i}", at)) for i in range(20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    data = json.loads(worker.jobs_path(settings).read_text())
+    assert {f"job{i}" for i in range(20)} <= set(data)
+    assert not list(worker.jobs_path(settings).parent.glob("*.tmp"))
+
+
+def test_a_damaged_jobs_record_is_started_again(settings: Settings) -> None:
+    import json
+
+    path = worker.jobs_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"a": 1}\n}{"broken"')
+    worker.note_job(settings, "heartbeat", datetime(2026, 12, 17, 21, 0, tzinfo=UTC), error="boom")
+    data = json.loads(path.read_text())
+    assert data["heartbeat"]["ok"] is False
+    assert data["heartbeat"]["last_error"] == "boom"
+
+
+def test_worker_start_clears_a_night_flag_left_by_a_killed_run(settings: Settings, engine: Engine) -> None:
+    from clipforge.db import FlagRow, session_scope
+    from clipforge.review.service import set_flag
+
+    factory = make_session_factory(engine)
+    with session_scope(factory) as s:
+        set_flag(s, pipeline.NIGHT_RUNNING_FLAG, "2026-12-17T21:34:00+00:00")
+    with session_scope(factory) as s:
+        worker.clear_stale_night_flag(s)
+    with session_scope(factory) as s:
+        assert s.get(FlagRow, pipeline.NIGHT_RUNNING_FLAG) is None
+
+
 # --- jobs, end to end ----------------------------------------------------------
 
 
@@ -402,3 +482,23 @@ def test_chat_watch_does_not_alert_on_the_first_run_after_the_mac_slept(
     assert chat_alerts() == 0
     job_chat_watch(make_ctx(settings, engine, notifier, FIRST_SLOT + timedelta(hours=12, minutes=5)))
     assert chat_alerts() == 1  # still silent 5 minutes after waking: a real stop
+
+
+def test_a_running_clip_run_is_visible_to_the_assistant(
+    settings: Settings, engine: Engine, notifier: FakeNotifier, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-17: the assistant took the busy rerun job ("maximum number of running instances") for a stuck one."""
+    from clipforge.review.assistant import _run_now
+
+    seen: list[str] = []
+    when = datetime(2026, 12, 17, 21, 34, tzinfo=UTC)
+
+    def run(_s: Settings) -> None:
+        seen.append(_run_now(settings, when + timedelta(minutes=30)))
+
+    monkeypatch.setattr(pipeline, "run_once", run, raising=False)
+    worker.job_nightly_pipeline(make_ctx(settings, engine, notifier, now=when), rerun=True)
+    assert seen[0].startswith("IN PROGRESS since Thu Dec 17 16:34 (30 min so far), started from Telegram (rerun)")
+    assert "busy, not stuck" in seen[0]
+    assert _run_now(settings, when) == "none"  # removed when the run ends
+    assert not worker.run_marker_path(settings).exists()

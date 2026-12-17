@@ -557,6 +557,30 @@ def status(ctx: typer.Context) -> None:
     console.print(table)
 
 
+@app.command("selftest")
+def selftest_cmd(
+    ctx: typer.Context,
+    only: list[str] | None = typer.Option(None, "--only", help="Run only these checks (repeatable)."),  # noqa: B008
+) -> None:
+    """Live checks of every real service (Claude, Gemini, Groq, Telegram, Upload-Post, Content Rewards, database).
+    Never publishes or messages anyone; a failure raises an alert Carson gets. Run after every deploy (`make up`)."""
+    from clipforge.selftest import run_selftest
+
+    settings = _settings(ctx)
+    upgrade(settings.database_url)
+    engine = make_engine(settings.database_url)
+    try:
+        results = run_selftest(settings, make_session_factory(engine), only=set(only) if only else None)
+    finally:
+        engine.dispose()
+    table = Table(show_header=False, box=None)
+    for r in results:
+        table.add_row(r.name, "[green]ok[/green]" if r.ok else "[red]FAILED[/red]", r.detail)
+    console.print(table)
+    if not all(r.ok for r in results):
+        raise typer.Exit(1)
+
+
 def _counts(counts: dict[Any, int]) -> str:
     return ", ".join(f"{k}={v}" for k, v in sorted(counts.items(), key=lambda kv: str(kv[0]))) or "none"
 

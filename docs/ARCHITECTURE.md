@@ -250,6 +250,25 @@ the live `data/clipforge.db` (host WAL access left the worker with a broken `-sh
 `CLIPFORGE_ALLOW_HOST_DB=1` with every container stopped. `db/health.py`: a service that hits "disk I/O error" after
 10 minutes up writes a marker and exits; the fresh process raises `db_io_error`. The morning summary counts only
 clips that reached review during the run, names older waiting clips, and says plainly when the run crashed.
+
+Live self-test (2026-12-17, `src/clipforge/selftest.py`, `cf selftest`, run by `make up` after the containers are
+healthy and by `make selftest`): the test suite mocks every external service, so a change could pass every test and
+still be refused by the real one (that day the Anthropic API rejected every assistant question: 19 union-typed
+parameters over the limit of 16; `tests/review/test_troubleshoot.py` now counts them). The self-test runs the real
+request shapes: the assistant's tool loop as the bot builds it (a tool round and a final round), a Haiku forced-tool
+call, a Sonnet JSON-schema call, a tiny Gemini call per model (`GeminiClient.ping`: caps, Free Tier check, cost row),
+the Groq model, Telegram `getMe` + `getChat` (no message), Upload-Post `GET /api/uploadposts/users/{user}`
+(every platform of each account set connected, no `reauth_required`), one paced signed-in read of each active
+Content Rewards campaign page (Submit still on; no click), the database, the worker heartbeat and jobs record, and
+disk space. It never publishes, approves, joins or submits; a failure raises `selftest_failed` (Telegram + diagnosis).
+About $0.05 a run (costs service `selftest`).
+
+Worker concurrency (2026-12-17): one clip-making run at a time (`_NIGHT_LOCK`; a scheduled run that finds one going
+is skipped with a Telegram line). `data/heartbeat/clip_run.json` exists while a run goes (the assistant's status shows
+"IN PROGRESS since …"); the worker clears it and the `nightly_running` flag at start. `jobs.json` writes hold a lock
+and use a unique temp file (two jobs finishing together corrupted it), and a damaged file is started again.
+Assistant failures are named (busy, spend cap, no credit, or a bug on our side, which raises `assistant_failed` and
+gives a "Paste this to Claude Code" line).
 - `python-telegram-bot` v21 Application, long polling; every handler first checks `chat_id == TELEGRAM_OWNER_CHAT_ID`.
 - Preview: `send_video` (≤ 50 MB; else a 480p proxy rendered for preview) with caption: campaign, score, hook,
   platforms, duration. Inline keyboard: Approve / Reject (reason menu: off-brief, boring, bad crop, bad captions,

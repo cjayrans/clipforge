@@ -59,6 +59,18 @@ MAX_QUESTION_CHARS = 1_000
 MAX_ABOUT_CHARS = 3_000
 
 UNAVAILABLE = "I couldn't answer right now (the AI service didn't respond). Try again in a minute."
+# 2026-12-17: every failure used to say UNAVAILABLE, even when the AI service refused our request (a bug on our side
+# that no retry fixes). Now the reply says what kind of failure it was, and a bug raises `assistant_failed`.
+BUSY = "The AI service is busy or slow right now. Ask again in a minute."
+BROKEN = (
+    "Something on my side is broken, so I can't answer (the AI service refused my request). I've recorded it.\n"
+    "Paste this to Claude Code: The Telegram assistant fails on every question: {error}"
+)
+SPEND_CAP = "The monthly AI spending limit is reached, so I can't answer until it's raised or the month ends."
+NO_CREDIT = (
+    "Your Claude (Anthropic) account is out of credit, so I can't answer. Add credit at console.anthropic.com, "
+    "under Billing."
+)
 LIMIT_REACHED = "That's my limit of questions for today. Ask again tomorrow."
 OFF = "Questions are turned off right now."
 CONVERSATION_HOURS = 48
@@ -67,6 +79,7 @@ DIAGNOSE_KINDS = frozenset(
     {
         alerts.JOB_FAILED,
         alerts.DB_IO_ERROR,
+        alerts.SELFTEST_FAILED,
         alerts.PIPELINE_STAGE_FAILED,
         alerts.PUBLISH_FAILED,
         alerts.PUBLISH_UNKNOWN,
@@ -112,13 +125,33 @@ def _system(session: Session, settings: Settings, now: datetime) -> list[str]:
     spent = costs.month_to_date(session, settings.app, now=now)
     lines.append(f"- AI spend this month: ${spent:.2f} of ${settings.app.monthly_api_cap_usd:.2f}")
     paused = costs.is_paused(session)
-    lines.append(f"- Clip-making: {'PAUSED: ' + _line(paused) if paused else 'running'}")
+    lines.append(f"- Clip-making: {'PAUSED: ' + _line(paused) if paused else 'not paused'}")
+    lines.append(f"- Clip-making run right now: {_run_now(settings, now)}")
     halt = halted(session)
     lines.append(
         "- Auto-submit to Content Rewards: "
         + (f"STOPPED ({_line(halt, 160)}); hand-submit messages are sent instead" if halt else "on")
     )
     return lines
+
+
+def _run_now(settings: Settings, now: datetime) -> str:
+    import json
+
+    from clipforge.scheduler.worker import run_marker_path
+
+    try:
+        data = json.loads(run_marker_path(settings).read_text())
+        started = datetime.fromisoformat(str(data["started"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return "none"
+    how = "started from Telegram (rerun)" if data.get("rerun") else "the scheduled nightly run"
+    mins = max(0, int((now - started).total_seconds() // 60))
+    return (
+        f"IN PROGRESS since {_at(settings, started)} ({mins} min so far), {how}. While it runs, the worker log shows "
+        "its job (nightly_pipeline or rerun_watch) as 'skipped: maximum number of running instances reached' every "
+        "minute: that means busy, not stuck. Its clips and summary come when it finishes."
+    )
 
 
 def _tonight(session: Session, settings: Settings, now: datetime) -> list[str]:
@@ -402,6 +435,7 @@ def answer_question(
     )
     action: actions.Action | None = None
     used: list[str] = []
+    failed = False
     try:
         result = client_factory().tool_loop(
             model=cfg.model, system=prompt.system, messages=messages_for(history, user_turn), schema=SCHEMA,
@@ -417,7 +451,18 @@ def answer_question(
             action = actions.parse(raw)
     except Exception as exc:  # noqa: BLE001 - any API, cap or network problem: one plain line, logged
         log.warning("assistant could not answer: %s: %s", type(exc).__name__, exc)
-        reply = UNAVAILABLE
+        reply, broken = failure_reply(exc)
+        failed = True
+        if broken:
+            try:
+                with session_scope(factory) as s:
+                    alerts.raise_alert(
+                        s, alerts.ASSISTANT_FAILED, "assistant",
+                        scrub(f"Telegram assistant failed: {type(exc).__name__}: {exc}", settings)[:1500],
+                    )  # fmt: skip
+            except Exception:  # noqa: BLE001
+                log.exception("could not record the assistant failure")
+        reply = scrub(reply, settings)
     with session_scope(factory) as s:
         proposed = f"\nProposed: {action.kind} {action.args}" if action else ""
         looked = f"\nLooked at: {', '.join(used)}" if used else ""
@@ -425,9 +470,25 @@ def answer_question(
             s, ENTITY, "question", None, "answered", actor=actor,
             detail=f"Q: {question}\nA: {reply}{proposed}{looked}"[:2000],
         )  # fmt: skip
-        if reply != UNAVAILABLE:
+        if not failed and reply != UNAVAILABLE:
             save_history(s, [*history, {"at": now.isoformat(), "q": question, "a": reply}])
     return Answer(reply, action)
+
+
+def failure_reply(exc: BaseException) -> tuple[str, bool]:
+    """(what Carson reads, whether it is a bug on our side that waiting will not fix)."""
+    import anthropic
+
+    if isinstance(exc, costs.AnthropicOutOfCredit):
+        return NO_CREDIT, False
+    if isinstance(exc, costs.SpendCapReached):
+        return SPEND_CAP, False
+    if isinstance(exc, (anthropic.APITimeoutError, anthropic.APIConnectionError, anthropic.RateLimitError)):
+        return BUSY, False
+    if isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500:
+        return BUSY, False  # 500, 529 overloaded
+    error = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
+    return BROKEN.format(error=error), True
 
 
 DIAGNOSE_FLAG = "assistant_diagnosed"  # flag key prefix: <prefix>:<kind>:<local date>

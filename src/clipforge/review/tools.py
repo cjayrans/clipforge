@@ -141,26 +141,30 @@ def _log_time(line: str) -> datetime | None:
 
 
 def _jobs(s: Session, settings: Settings, now: datetime, _a: dict[str, Any]) -> str:
-    from clipforge.scheduler.worker import build_jobs, jobs_path
+    from clipforge.scheduler.worker import STARTED_KEY, build_jobs, jobs_path
 
     path = jobs_path(settings)
     try:
         state = json.loads(path.read_text()) if path.is_file() else {}
     except (OSError, json.JSONDecodeError):
         state = {}
-    lines = []
+    if not isinstance(state, dict):
+        state = {}
+    started = state.get(STARTED_KEY)
+    since = f"the worker started {_at(settings, datetime.fromisoformat(started))}" if started else "records began"
+    lines = [f"(worker started {_at(settings, datetime.fromisoformat(started))})" if started else ""]
     for spec in build_jobs(settings):
         nxt = spec.trigger.get_next_fire_time(None, now.astimezone(settings.app.tz))
         st = state.get(spec.id) or {}
-        if not st:
-            last = "never run since 2026-12-17"
+        if not isinstance(st, dict) or not st:
+            last = f"no run recorded since {since}"
         else:
             outcome = "OK" if st.get("ok") else f"FAILED: {st.get('error')}"
             last = f"last ran {_at(settings, datetime.fromisoformat(st['at']))}: {outcome}"
         if st.get("ok") and st.get("last_error"):
             last += f" (last failure {_at(settings, datetime.fromisoformat(st['last_error_at']))}: {st['last_error']})"
         lines.append(f"- {spec.id}: {last}; next {_at(settings, nxt)}")
-    return "\n".join(lines)
+    return "\n".join(x for x in lines if x)
 
 
 def _clip(s: Session, settings: Settings, now: datetime, a: dict[str, Any]) -> str:

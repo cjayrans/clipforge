@@ -101,6 +101,10 @@ the diff, and a PR is open against `main` with a summary of verified external fa
 - [x] P2.3c Finder v4 (2026-12-16/17): crowd 0.6 / Gemini 0.4, Gemini alone for skim moments (no crowd data),
       donation/TTS skip rule, off-game excluded before the cap, the cut must hold the crowd mark, why-line in the
       preview, `cf report picks`, `cf source crowd-replay`.
+- [x] P2.3d Works end to end (2026-12-17): `cf selftest` live checks after every deploy; jobs record race fixed;
+      one clip-making run at a time with a visible run marker; honest assistant failures (`assistant_failed`);
+      facecam liveness cut-off 6.0 -> 2.5 from measured data (photo 0.4-0.9, calm live 5.7-5.9); discovery screens
+      Music / Sound Campaign categories for free and masks "an hour ago"-type phrases (was ~$2/day of Sonnet).
 - [x] P2.4 End-to-end test (PRD §7.2) fully mocked.
 - [x] P2.5 Remove every `xfail` in `tests/compliance/`; all pass.
 - [x] P2.6 Make targets work end to end; `make up` runs both services healthy.
