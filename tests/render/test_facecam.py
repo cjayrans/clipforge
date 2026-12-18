@@ -325,3 +325,228 @@ def test_clip_fullcam_ratio(tmp_path: Path) -> None:
     assert (
         fc.clip_fullcam_ratio(tmp_path / "v.mp4", 0, 30, W, H, detector=_marker_detector, grab=lambda *a: None) is None
     )
+
+
+# --- per-clip decision (2026-12-18) ----------------------------------------------------------------------------
+# Measured on real footage: one stream had a top-left facecam, an IRL segment and a bottom-right facecam; a clip of
+# the streamer on full-screen camera had a curtain detected as a face in every frame (score 0.59, static) and his face
+# (191 px, score 0.95) in 9 of 12 frames.
+
+CURTAIN = FaceBox(x=147, y=103, w=211, h=211, score=0.59)
+STREAMER = FaceBox(x=830, y=447, w=191, h=191, score=0.95)
+SMALL_CAM = FaceBox(x=1689, y=846, w=140, h=140, score=0.9)  # 13 % of the frame height
+LIVE_P = fc.Presence(ratio=0.95, samples=24, face=PxBox(x=200, y=90, w=150, h=150), variation=10.6)
+
+
+def _clip_gray(i: int, live: list[FaceBox], moving: bool = False) -> Any:
+    """Half-size grey frame: one fixed texture (a camera on a room: still scene, a curtain) with the `live` regions
+    re-randomised per frame (a person moving); `moving`: a different picture every frame (gameplay, a broadcast)."""
+    if moving:  # coarse random blocks: a whole new picture every frame, at the scale the scene measure looks at
+        coarse = np.random.default_rng(500 + i).integers(0, 255, (90, 160), dtype=np.uint8)
+        return np.kron(coarse, np.ones((H // 2 // 90, W // 2 // 160), dtype=np.uint8))
+    g = np.random.default_rng(0).integers(0, 255, (H // 2, W // 2), dtype=np.uint8)
+    rng = np.random.default_rng(100 + i)
+    for f in live:
+        y0, x0 = int(f.y * fc.WORK_SCALE), int(f.x * fc.WORK_SCALE)
+        y1, x1 = int((f.y + f.h) * fc.WORK_SCALE), int((f.x + f.w) * fc.WORK_SCALE)
+        g[y0:y1, x0:x1] = rng.integers(0, 255, (y1 - y0, x1 - x0), dtype=np.uint8)
+    return g
+
+
+def _clip(
+    rows: list[tuple[list[FaceBox], list[FaceBox]]], t0: float = 100.0, *, moving: bool = False
+) -> list[fc.FrameSample]:
+    """One sample per row: (faces found, which of them are live)."""
+    return [
+        fc.FrameSample(t=t0 + i, kind="gameplay", faces=tuple(faces), gray=_clip_gray(i, live, moving))
+        for i, (faces, live) in enumerate(rows)
+    ]
+
+
+def test_scene_change_tells_a_room_from_gameplay() -> None:
+    still = fc.scene_change(_clip([([], [STREAMER])] * 12))
+    moving = fc.scene_change(_clip([([], [])] * 12, moving=True))
+    assert still is not None
+    assert moving is not None
+    assert still < fc.SCENE_CHANGE_MOVING < moving
+    assert fc.scene_change(_clip([([], [])])) is None
+
+
+class PresenceSpy:
+    def __init__(self, *results: fc.Presence) -> None:
+        self.results = list(results) or [LIVE_P]
+        self.boxes: list[PxBox] = []
+
+    def __call__(self, box: PxBox) -> fc.Presence:
+        self.boxes.append(box)
+        return self.results[min(len(self.boxes), len(self.results)) - 1]
+
+
+def test_clip_overlay_facecam_found_per_clip() -> None:
+    spy = PresenceSpy()
+    d = fc.decide_clip_facecam(_clip([([SMALL_CAM], [SMALL_CAM])] * 12), W, H, spy)
+    assert d.kind == "overlay"
+    assert d.face == PxBox(x=1689, y=846, w=140, h=140)
+    assert d.box == fc.pad_face(d.face, W, H)
+    assert spy.boxes == [d.box]  # one presence check
+    assert d.presence is not None
+    assert d.presence.fullcam_ratio == 0.0
+    assert "facecam at" in d.summary()
+
+
+def test_clip_camera_shot_with_a_static_false_positive() -> None:
+    """The real failure: the curtain is in every frame, the streamer in 9 of 12. Camera shot; presence never run."""
+    rows = [([CURTAIN, STREAMER], [STREAMER]) if i % 4 else ([CURTAIN], []) for i in range(12)]
+    spy = PresenceSpy()
+    d = fc.decide_clip_facecam(_clip(rows), W, H, spy)
+    assert d.kind == "camera_shot"
+    assert spy.boxes == []
+    assert d.face is not None
+    assert abs(d.face.x - STREAMER.x) <= 1
+    assert d.camera_share == 0.75
+    assert d.camera_face_h == pytest.approx(191 / H, abs=0.01)
+    assert len(d.members) == 9
+    curtain = [c for c in d.clusters if c.kind == "camera" and abs(c.face.x - CURTAIN.x) <= 1]
+    assert curtain
+    assert "score 0.59" in curtain[0].verdict
+    assert "full-screen camera shot" in d.summary()
+
+
+def test_curtain_alone_or_a_doubtful_big_face_is_not_a_camera_shot() -> None:
+    d = fc.decide_clip_facecam(_clip([([CURTAIN], [])] * 12), W, H, PresenceSpy())
+    assert d.kind == "none"
+    weak = FaceBox(x=830, y=447, w=191, h=191, score=0.6)
+    d = fc.decide_clip_facecam(_clip([([weak], [weak])] * 12), W, H, PresenceSpy())
+    assert d.kind == "none"
+    still = FaceBox(x=830, y=447, w=191, h=191, score=0.95)  # confident but never changes: a poster
+    d = fc.decide_clip_facecam(_clip([([still], [])] * 12), W, H, PresenceSpy())
+    assert d.kind == "none"
+
+
+def test_brief_cutscene_closeups_keep_the_stacked_layout() -> None:
+    closeup = FaceBox(x=700, y=300, w=300, h=300, score=0.9)
+    rows = [([SMALL_CAM, closeup], [SMALL_CAM, closeup]) if i < 3 else ([SMALL_CAM], [SMALL_CAM]) for i in range(12)]
+    d = fc.decide_clip_facecam(_clip(rows), W, H, PresenceSpy())
+    assert d.kind == "overlay"
+    assert d.camera_share == 0.25
+
+
+def test_half_gameplay_half_camera_is_neither() -> None:
+    rows = [([STREAMER], [STREAMER]) if i < 6 else ([SMALL_CAM], [SMALL_CAM]) for i in range(12)]
+    d = fc.decide_clip_facecam(_clip(rows), W, H, PresenceSpy())
+    assert d.kind == "none"
+    assert "streamer on camera in 6/12, needs 8" in d.reason
+    assert "no live facecam in 8 of 12 frames" in d.reason
+
+
+def test_big_faces_in_moving_content_do_not_steal_the_facecam_layout() -> None:
+    """Real footage: a watch-along with a presenter on stage (18 % of the frame, live, score 0.91) and the streamer's
+    facecam. In a changing scene (a broadcast, gameplay, a cutscene) the big face is the content."""
+    presenter = FaceBox(x=865, y=131, w=190, h=190, score=0.91)
+    for big_frames in (7, 9, 12):
+        rows = [
+            ([SMALL_CAM, presenter], [SMALL_CAM, presenter]) if i < big_frames else ([SMALL_CAM], [SMALL_CAM])
+            for i in range(12)
+        ]
+        d = fc.decide_clip_facecam(_clip(rows, moving=True), W, H, PresenceSpy())
+        assert d.kind == "overlay", big_frames
+        assert d.camera_share == big_frames / 12
+
+
+def test_a_photo_in_his_room_does_not_pass_for_a_facecam() -> None:
+    """Real footage: the streamer on camera in his room (still scene), framed photos on the wall detected as a small
+    face in as many frames. Camera shot; no presence check is spent on the photo."""
+    photo = FaceBox(x=420, y=580, w=77, h=77, score=0.8)
+    spy = PresenceSpy()
+    d = fc.decide_clip_facecam(_clip([([STREAMER, photo], [STREAMER, photo])] * 12), W, H, spy)
+    assert d.kind == "camera_shot"
+    assert spy.boxes == []
+    assert d.scene_change is not None
+    assert d.scene_change < fc.SCENE_CHANGE_MOVING
+
+
+def test_a_moving_camera_shot_wins_when_no_facecam_passes() -> None:
+    bad = fc.Presence(ratio=0.0, samples=24, problem="no face in the box")
+    other = FaceBox(x=1205, y=460, w=130, h=130, score=0.7)  # someone small next to him, steady
+    spy = PresenceSpy(bad)
+    d = fc.decide_clip_facecam(_clip([([STREAMER, other], [STREAMER, other])] * 12, moving=True), W, H, spy)
+    assert d.kind == "camera_shot"
+    assert len(spy.boxes) == 1  # in a changing scene the small group is checked first, and refused
+
+
+def test_overlay_candidates_order_and_the_try_cap() -> None:
+    a = FaceBox(x=100, y=100, w=100, h=100, score=0.7)
+    b = FaceBox(x=900, y=100, w=100, h=100, score=0.95)
+    c = FaceBox(x=1600, y=100, w=100, h=100, score=0.8)
+    bad = fc.Presence(ratio=0.1, samples=24)
+    spy = PresenceSpy(bad)
+    d = fc.decide_clip_facecam(_clip([([a, b, c], [a, b, c])] * 12), W, H, spy)
+    assert d.kind == "none"
+    assert len(spy.boxes) == fc.MAX_OVERLAY_TRIES
+    assert spy.boxes[0] == fc.pad_face(PxBox(x=900, y=100, w=100, h=100), W, H)  # highest score first on a tie
+    assert spy.boxes[1] == fc.pad_face(PxBox(x=1600, y=100, w=100, h=100), W, H)
+    assert [i.verdict for i in d.clusters if i.kind == "overlay"][-1] == "not tried"
+    assert len(d.reason) <= 220
+
+
+def test_a_static_overlay_is_skipped_without_a_presence_run() -> None:
+    spy = PresenceSpy()
+    d = fc.decide_clip_facecam(_clip([([SMALL_CAM], [])] * 12), W, H, spy)
+    assert d.kind == "none"
+    assert spy.boxes == []
+    assert "1 static face spot(s) ignored" in d.reason
+
+
+def test_leaning_in_keeps_the_overlay() -> None:
+    lean = FaceBox(x=1680, y=830, w=170, h=170, score=0.9)  # 16 % of the frame for 3 frames
+    rows = [([lean], [lean]) if i in (2, 5, 8) else ([SMALL_CAM], [SMALL_CAM]) for i in range(12)]
+    d = fc.decide_clip_facecam(_clip(rows), W, H, PresenceSpy())
+    assert d.kind == "overlay"
+
+
+def test_too_few_readable_frames() -> None:
+    d = fc.decide_clip_facecam(_clip([([SMALL_CAM], [SMALL_CAM])] * 5), W, H, PresenceSpy(), requested=12)
+    assert d.kind == "none"
+    assert d.reason == "read only 5 of 12 frames of the clip"
+
+
+def test_camera_shot_detector_feeds_the_face_planner() -> None:
+    from clipforge.render.reframe import plan_crops
+    from clipforge.render.shots import Shot
+    from clipforge.schemas import CropMode
+
+    rows = [([CURTAIN, STREAMER], [STREAMER]) if i % 4 else ([CURTAIN], []) for i in range(12)]
+    d = fc.decide_clip_facecam(_clip(rows, t0=100.0), W, H, PresenceSpy())
+    detect = fc.camera_shot_detector(d)
+    assert detect(Shot(100.0, 104.0)) == [[], [STREAMER], [STREAMER], [STREAMER]]
+    assert len(detect(Shot(111.5, 111.8))) == 1  # no sample inside: the median face
+    plan = plan_crops([Shot(100.0, 106.0), Shot(106.0, 112.0)], W, H, "talk", detect)
+    assert all(c.mode is CropMode.FACE for c in plan.shots)
+    centre = STREAMER.x + STREAMER.w / 2
+    assert all(c.x <= centre <= c.x + c.w for c in plan.shots)
+
+
+def _crops_of(grab: Any) -> Any:
+    def crops(path: Path, box: PxBox, start: float, end: float) -> list[Any]:
+        out = []
+        for k in range(int((end - start) * 2)):
+            rgb = grab(path, start + k / 2, W, H)
+            out.append(rgb[box.y : box.y + box.h, box.x : box.x + box.w])
+        return out
+
+    return crops
+
+
+def test_clip_facecam_end_to_end_with_fake_frames(tmp_path: Path) -> None:
+    grab = _video("gameplay")
+    d = fc.clip_facecam(tmp_path / "v.mp4", 100.0, 112.0, W, H, detector=_marker_detector, grab=grab,
+                        crops=_crops_of(grab))  # fmt: skip
+    assert d.kind == "overlay", d.reason
+    assert d.face == PxBox(x=1580, y=760, w=100, h=110)
+    assert d.frames == fc.CLIP_SAMPLE_FRAMES
+    cam = fc.clip_facecam(tmp_path / "v.mp4", 100.0, 112.0, W, H, detector=_marker_detector,
+                          grab=_video("fullcam"), crops=_crops_of(_video("fullcam")))  # fmt: skip
+    assert cam.kind == "camera_shot", cam.reason
+    static = fc.clip_facecam(tmp_path / "v.mp4", 100.0, 112.0, W, H, detector=_marker_detector,
+                             grab=_video("gameplay", static_face=True), crops=_crops_of(grab))  # fmt: skip
+    assert static.kind == "none"

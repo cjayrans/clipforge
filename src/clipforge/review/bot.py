@@ -60,7 +60,7 @@ from clipforge.review.evening import (
     skip_from_button,
 )
 from clipforge.review.notify import Notifier, notifier_from_settings
-from clipforge.review.previews import send_pending_previews, send_pending_vod_proposals
+from clipforge.review.previews import resend_pending_previews, send_pending_previews, send_pending_vod_proposals
 from clipforge.review.remote import restart_if_requested
 from clipforge.review.service import (
     ReviewHooks,
@@ -179,10 +179,14 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 @owner_only
 async def cmd_queue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tonight's slots and counts, then every clip waiting for review again with its video and buttons."""
     deps = _deps(context)
     with session_scope(deps.factory) as session:
         text = queue_text(session, deps.settings, deps.clock())
     await _reply(update, text)
+    sent = await resend_pending_previews(deps.factory, deps.settings, deps.notifier)
+    if not sent:
+        await _reply(update, "No clips are waiting for your review.")
 
 
 @owner_only

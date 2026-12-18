@@ -120,7 +120,11 @@ def morning_summary_text(
     2026-12-17: "new" counts only clips that reached review since `new_since` (the run's start; default `since`).
     Clips from earlier nights still waiting are named as such (their videos are higher up in the chat). `failed`: the
     run crashed (a plain reason); the summary says so instead of "nothing good enough". `rerun`: Carson started this run
-    from Telegram during the day, so it is "this run", not "tonight's run"."""
+    from Telegram during the day, so it is "this run", not "tonight's run".
+
+    2026-12-18: good moments whose render failed (`render_failed` since the run started) are named as such ("I found 3
+    good moments but couldn't turn them into clips") instead of "no new streams, or nothing good enough"; their
+    diagnosis follows. `/queue` sends the waiting clips' videos again."""
     from sqlalchemy import func
 
     from clipforge.db import CampaignRow, ClipRow
@@ -144,17 +148,30 @@ def morning_summary_text(
         session.scalar(select(func.count()).select_from(CampaignRow).where(CampaignRow.status == CampaignStatus.ACTIVE))
         or 0
     )
-    logged = [
-        e.to_state
-        for e in session.scalars(select(EventRow).where(EventRow.entity == alerts.ALERT_ENTITY, EventRow.at >= since))
-    ]
-    problems = sum(1 for k in logged if k in alerts.PROBLEM_KINDS)
+    logged = list(session.scalars(select(EventRow).where(EventRow.entity == alerts.ALERT_ENTITY, EventRow.at >= since)))
+    # 2026-12-18: good moments lost at the render step are news, not "nothing good enough" (they are named, and not
+    # counted again among the problems).
+    lost_events = [e for e in logged if e.to_state == alerts.RENDER_FAILED and e.at >= (new_since or since)]
+    lost = len({str(e.entity_id) for e in lost_events})
+    facecam = any("facecam" in (e.detail or "") or "no layout fits" in (e.detail or "") for e in lost_events)
+    why = "the facecam check failed" if facecam else "the video step failed"
+    problems = sum(1 for e in logged if e.to_state in alerts.PROBLEM_KINDS and e.to_state != alerts.RENDER_FAILED)
     if failed is not None:
         run = "This run" if rerun else "Tonight's run"
         line = f"{run} failed, so no new clips: {failed}. I'm checking why (next message)."
         problems = 0  # the failure is the news; its diagnosis follows
     elif new:
         line = f"{new} new clip{'s' if new != 1 else ''} below. Tap Approve on the ones you want posted tonight."
+        if lost:
+            line += (
+                f"\n{lost} more good moment{'s' if lost != 1 else ''} couldn't be made into "
+                f"{'clips' if lost != 1 else 'a clip'} ({why}). I'm checking why (next message)."
+            )
+    elif lost and active:
+        line = (
+            f"No new clips: I found {lost} good moment{'s' if lost != 1 else ''} but couldn't turn "
+            f"{'them into clips' if lost != 1 else 'it into a clip'} ({why}). I'm checking why (next message)."
+        )
     elif not active:
         line = (
             "No clips today: no campaign is active. Every 2 hours I look for GTA 6 campaigns I can do and "
@@ -167,7 +184,8 @@ def morning_summary_text(
     if waiting:
         plural = "s" if waiting != 1 else ""
         verb = "waits" if waiting == 1 else "wait"
-        line += f"\n{waiting} clip{plural} from earlier still {verb} for you: type /queue to see them."
+        them = "it" if waiting == 1 else "them"
+        line += f"\n{waiting} clip{plural} from earlier still {verb} for you: type /queue to get {them} again."
     if problems:
         plural = "s" if problems != 1 else ""
         when = "during the run" if rerun else "overnight"

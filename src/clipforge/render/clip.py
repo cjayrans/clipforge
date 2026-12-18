@@ -4,17 +4,22 @@ manifest.
 DB-free on purpose: Phase 2 `pipeline.py` creates the `clips` row, calls `render_candidate`, runs QA and performs
 the state transitions (with `events` rows). Silent sources are refused (PRD F17: unsupported).
 
-Layouts (feat/reframe, `render.layout`): game footage tries the campaign's layout candidates in order (auto: stacked
-when a facecam is known, then crop, then fit). A candidate is skipped when its prerequisites fail (stacked: a face in
-the facecam box in at least `STACKED_MIN_FACE_RATIO` of the clip's sampled frames; crop: the source is wider than the
-crop) or when the hook, "Ad" label, captions and campaign overlay cannot all be placed (`place_texts`). Why each was
-skipped goes into `manifest.layout_reason`. Talk footage keeps the face-crop planner (`render.reframe`).
+Layouts (feat/reframe, `render.layout`): game footage tries the campaign's layout candidates in order (auto: stacked,
+then crop, then fit). Without a campaign `facecam_box`, the facecam is decided per clip from the clip's own frames
+(`render.facecam.clip_facecam`, 2026-12-18): an overlay facecam gives stacked; a full-screen camera shot of the
+streamer gives `crop` with a crop that follows his face (for campaigns set to auto or stacked: the streamer stays the
+focus); otherwise stacked is unavailable, with the reason. A candidate is skipped when its prerequisites fail (stacked:
+a changing face in the facecam box in at least `STACKED_MIN_FACE_RATIO` of the clip's sampled frames; crop: the source
+is wider than the crop) or when the hook, "Ad" label, captions and campaign overlay cannot all be placed
+(`place_texts`). Why each was skipped goes into `manifest.layout_reason`; the facecam measurements go into
+`manifest.timings`. Talk footage keeps the face-crop planner (`render.reframe`).
 """
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import statistics
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -22,7 +27,7 @@ from pathlib import Path
 from typing import Literal
 
 from clipforge import compliance
-from clipforge.config import AppConfig
+from clipforge.config import AppConfig, Style
 from clipforge.qa.probe import ProbeResult, probe
 from clipforge.render import campaign_overlay, crop_path
 from clipforge.render import layout as layouts
@@ -40,14 +45,16 @@ from clipforge.render.encode import (
     sha256_file,
 )
 from clipforge.render.facecam import (
-    MIN_FACE_VARIATION,
-    STACKED_MAX_FULLCAM_RATIO,
+    ClipFacecamDecision,
     FacecamSpec,
     Presence,
+    camera_shot_detector,
+    default_clip_facecam,
     default_presence,
+    presence_problem,
 )
 from clipforge.render.overlays import AD_LABEL_STYLE, HOOK_STYLE, has_dark_box, overlay_events, overlay_styles
-from clipforge.render.reframe import Detector, fit_blur, plan_crops
+from clipforge.render.reframe import Detector, FaceBox, fit_blur, plan_crops
 from clipforge.render.saliency import MotionSample, motion_samples
 from clipforge.render.shots import Shot, detect_shots
 from clipforge.schemas import (
@@ -69,6 +76,7 @@ log = logging.getLogger(__name__)
 DetectorFactory = Callable[[Path], contextlib.AbstractContextManager[Detector | None]]
 PresenceFn = Callable[[Path, PxBox, float, float], Presence]  # (source, facecam box, start, end)
 MotionFn = Callable[[Path, float, float, int, int, PxBox | None], list[MotionSample]]
+ClipFacecamFn = Callable[[Path, float, float, int, int], ClipFacecamDecision]  # (source, start, end, w, h)
 
 
 @dataclass(frozen=True)
@@ -84,7 +92,7 @@ class ClipRequest:
     out_dir: Path
     overlay: CampaignOverlay | None = None  # the campaign's overlay image, if it has one
     layout: LayoutName = "auto"  # the campaign's layout setting
-    facecam: FacecamSpec | None = None  # detected or campaign-set facecam box, if any
+    facecam: FacecamSpec | None = None  # a fixed facecam box (the campaign's manual box); None = decided per clip
 
 
 @dataclass
@@ -95,6 +103,8 @@ class _Choice:
     facecam_rect: Rect | None = None
     reasons: list[str] = field(default_factory=list)
     placement: campaign_overlay.OverlayPlacement | None = None  # the campaign overlay as placed for this layout
+    facecam_box: PxBox | None = None  # the facecam box this clip uses (stacked) or masks (crop/fit after an overlay)
+    plan: CropPlan | None = None  # set when the layout decision already planned the crops (camera shot)
 
 
 @contextlib.contextmanager
@@ -112,6 +122,55 @@ def mediapipe_detector(source: Path) -> Iterator[Detector | None]:
         yield detector
 
 
+def _camera_shot_choice(
+    decision: ClipFacecamDecision,
+    shots: Sequence[Shot],
+    src_w: int,
+    src_h: int,
+    text: str,
+    styles: list[Style],
+    placement: campaign_overlay.OverlayPlacement | None,
+    skipped: list[str],
+) -> _Choice:
+    """A full-screen camera shot of the streamer: a full-height 9:16 crop that follows his face (the talk planner fed
+    the faces the decision found), with the hook, the "Ad" label and the overlay kept off the face."""
+    if not layouts.croppable("crop", src_w, src_h):
+        raise layouts.LayoutUnavailable("full-screen camera shot, but the source is not wider than 9:16")
+    plan = plan_crops(shots, src_w, src_h, "talk", camera_shot_detector(decision))
+    face_shots = [c for c in plan.shots if c.mode is CropMode.FACE]
+    if not face_shots:
+        raise layouts.LayoutUnavailable("full-screen camera shot, but no shot could be cropped around the face")
+    seen = dict(decision.members)
+    rects = []
+    for crop in face_shots:
+        inside = [f for t, f in seen.items() if crop.start_s <= t < crop.end_s]
+        face = _median_face(inside) if inside else decision.face
+        if face is not None:
+            rects.append(layouts.face_rect_crop(face, crop.x, crop.w, src_h))
+    face_rect = layouts.union(rects) if rects else None
+    texts = campaign_overlay.place_texts(text, placement, styles, face=face_rect)
+    reasons = [*skipped, f"stacked: {decision.summary()}"]
+    return _Choice("crop", texts, face_rect=face_rect, reasons=reasons, placement=placement, plan=plan)
+
+
+def _median_face(faces: Sequence[FaceBox]) -> PxBox:
+    return PxBox(
+        x=max(0, round(statistics.median(f.x for f in faces))),
+        y=max(0, round(statistics.median(f.y for f in faces))),
+        w=max(1, round(statistics.median(f.w for f in faces))),
+        h=max(1, round(statistics.median(f.h for f in faces))),
+    )
+
+
+def _record_decision(decision: ClipFacecamDecision, timings: dict[str, float]) -> None:
+    """Measurements for tuning (kept in `timings` so schemas.py stays as is)."""
+    timings["camera_share"] = round(decision.camera_share, 2)
+    if decision.variation is not None:
+        timings["face_variation"] = round(decision.variation, 2)
+    if decision.camera_face_h is not None:
+        timings["camera_face_h"] = round(decision.camera_face_h, 3)
+
+
 def _choose_layout(
     req: ClipRequest,
     app: AppConfig,
@@ -121,52 +180,69 @@ def _choose_layout(
     placements: Callable[[str], campaign_overlay.OverlayPlacement | None],
     presence_fn: PresenceFn,
     timings: dict[str, float],
+    *,
+    shots: Sequence[Shot] = (),
+    clip_facecam_fn: ClipFacecamFn | None = None,
 ) -> _Choice:
     """The first layout candidate whose prerequisites and placement rules all hold (see module docstring)."""
     styles = list(app.styles.values())
     text = app.render.ad_label_text
     skipped: list[str] = []
-    for name in layouts.candidates(req.layout, req.content_kind, facecam_box is not None):
+    per_clip = (
+        req.content_kind == "game"
+        and facecam_box is None
+        and clip_facecam_fn is not None
+        and req.layout in ("auto", "stacked")
+    )
+    decision: ClipFacecamDecision | None = None
+    for name in layouts.candidates(req.layout, req.content_kind, facecam_box is not None or per_clip):
         placement = None
         try:
             placement = placements(name)
             if name == "stacked":
-                if facecam_box is None:
+                box = facecam_box
+                if box is None and per_clip and clip_facecam_fn is not None:
+                    if decision is None:
+                        t0 = time.monotonic()
+                        decision = clip_facecam_fn(req.source_path, req.start_s, req.end_s, src_w, src_h)
+                        timings["facecam_detect"] = round(time.monotonic() - t0, 2)
+                        _record_decision(decision, timings)
+                    if decision.kind == "camera_shot":
+                        return _camera_shot_choice(
+                            decision, shots, src_w, src_h, text, styles, placements("crop"), skipped
+                        )
+                    if decision.kind != "overlay" or decision.box is None:
+                        raise layouts.LayoutUnavailable(decision.reason or "no facecam in the clip")
+                    box = decision.box
+                if box is None:
                     raise layouts.LayoutUnavailable("no facecam found or set for this source")
                 if not layouts.croppable("stacked", src_w, src_h):
                     raise layouts.LayoutUnavailable("source is too narrow for the gameplay panel")
-                t0 = time.monotonic()
-                presence = presence_fn(req.source_path, facecam_box, req.start_s, req.end_s)
-                timings["facecam_presence"] = round(time.monotonic() - t0, 2)
-                if presence.variation is not None:  # a measurement, not a time: kept here so schemas.py stays as is
-                    timings["face_variation"] = round(presence.variation, 2)  # data for tuning MIN_FACE_VARIATION
-                if presence.face is None or presence.ratio < layouts.STACKED_MIN_FACE_RATIO:
-                    detail = f" ({presence.problem})" if presence.problem else ""
-                    raise layouts.LayoutUnavailable(
-                        f"a face is in the facecam box in {presence.ratio:.0%} of {presence.samples} sampled frames, "
-                        f"needs {layouts.STACKED_MIN_FACE_RATIO:.0%}{detail}"
-                    )
-                if presence.fullcam_ratio > STACKED_MAX_FULLCAM_RATIO:
-                    raise layouts.LayoutUnavailable(
-                        f"the clip is a full-screen camera shot in {presence.fullcam_ratio:.0%} of its frames"
-                    )
-                if presence.variation is None:
-                    raise layouts.LayoutUnavailable("the facecam face could not be checked for movement")
-                if presence.variation < MIN_FACE_VARIATION:
-                    raise layouts.LayoutUnavailable(
-                        f"the face in the facecam box never changes (variation {presence.variation:.1f}): "
-                        "a picture, not a person"
-                    )
-                face = layouts.face_rect_out(presence.face, facecam_box)
+                if decision is not None and decision.presence is not None:
+                    presence = decision.presence  # already checked over the clip's own crops
+                else:
+                    t0 = time.monotonic()
+                    presence = presence_fn(req.source_path, box, req.start_s, req.end_s)
+                    timings["facecam_presence"] = round(time.monotonic() - t0, 2)
+                    if presence.variation is not None:  # a measurement, not a time: kept here so schemas.py stays
+                        timings["face_variation"] = round(presence.variation, 2)  # data for tuning MIN_FACE_VARIATION
+                problem = presence_problem(presence)
+                if problem is not None:
+                    raise layouts.LayoutUnavailable(problem)
+                assert presence.face is not None
+                face = layouts.face_rect_out(presence.face, box)
                 panel = layouts.facecam_panel()
                 texts = campaign_overlay.place_texts(text, placement, styles, face=face, panel=panel)
+                reasons = [*skipped, f"stacked: {decision.summary()}"] if decision is not None else skipped
                 return _Choice(
-                    "stacked", texts, face_rect=face, facecam_rect=panel, reasons=skipped, placement=placement
-                )
+                    "stacked", texts, face_rect=face, facecam_rect=panel, reasons=reasons, placement=placement,
+                    facecam_box=box,
+                )  # fmt: skip
             if name == "crop" and req.content_kind == "game" and not layouts.croppable("crop", src_w, src_h):
                 raise layouts.LayoutUnavailable("source is not wider than 9:16")
             texts = campaign_overlay.place_texts(text, placement, styles)
-            return _Choice(name, texts, reasons=skipped, placement=placement)
+            mask = decision.box if decision is not None else None
+            return _Choice(name, texts, reasons=skipped, placement=placement, facecam_box=mask)
         except layouts.LayoutUnavailable as exc:
             skipped.append(f"{name}: {exc}")
         except campaign_overlay.OverlayPlacementError as exc:
@@ -236,6 +312,7 @@ def render_candidate(
     run: Runner = run_ffmpeg,
     presence_fn: PresenceFn = default_presence,
     motion_fn: MotionFn = motion_samples,
+    clip_facecam_fn: ClipFacecamFn | None = default_clip_facecam,
 ) -> RenderManifest:
     started = time.monotonic()
     timings: dict[str, float] = {}
@@ -289,13 +366,19 @@ def render_candidate(
             return None
         return campaign_overlay.load_placement(overlay_cfg, project_root(), layout)
 
-    choice = _choose_layout(req, app, src.width, src.height, facecam_box, placements, presence_fn, timings)
+    choice = _choose_layout(
+        req, app, src.width, src.height, facecam_box, placements, presence_fn, timings,
+        shots=shots, clip_facecam_fn=clip_facecam_fn,
+    )  # fmt: skip
     placement = choice.placement
 
     note = ""
     max_pan: float | None = None
-    if req.content_kind == "game":
-        plan, max_pan, note = _plan_game(req, choice, shots, src.width, src.height, facecam_box, motion_fn, timings)
+    if req.content_kind == "game" and choice.plan is not None:
+        plan = choice.plan  # camera shot: the face crop was planned with the layout decision
+    elif req.content_kind == "game":
+        mask = choice.facecam_box or facecam_box
+        plan, max_pan, note = _plan_game(req, choice, shots, src.width, src.height, mask, motion_fn, timings)
         if choice.layout == "crop" and all(c.mode is CropMode.FIT_BLUR for c in plan.shots):
             choice.reasons.append("crop: every shot fell back to fit (salient action split across the frame)")
             choice.layout = "fit"
@@ -379,7 +462,7 @@ def render_candidate(
         layout_reason=layout_reason[:2000],
         hook_rect=texts.hook_rect,
         caption_rect=texts.caption_rect,
-        face_rect=choice.face_rect if choice.layout == "stacked" else None,
+        face_rect=choice.face_rect if choice.layout != "fit" else None,
         facecam_rect=choice.facecam_rect if choice.layout == "stacked" else None,
         crop_plan=plan,
         max_pan_px_s=max_pan,

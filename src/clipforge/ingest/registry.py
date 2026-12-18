@@ -44,12 +44,14 @@ from clipforge.rank.profile import ProfileError, load_profile
 from clipforge.render import campaign_overlay
 from clipforge.render import layout as layouts
 from clipforge.render.assets import project_root
-from clipforge.render.facecam import FacecamDetection
+from clipforge.render.facecam import ClipFacecamDecision, FacecamDetection, Presence
 from clipforge.schemas import (
+    Campaign,
     CampaignIn,
     CampaignStatus,
     ClipState,
     Platform,
+    PxBox,
     QACheck,
     SourceHost,
     SourceStatus,
@@ -579,6 +581,94 @@ def rerank_source(session: Session, settings: Settings | None, source_id: int) -
     return source
 
 
+def _clip_facecam_check(
+    session: Session,
+    source: SourceRow,
+    campaign: Campaign,
+    src: Any,
+    path: Path,
+    *,
+    candidate_id: int | None,
+    window: tuple[float, float] | None,
+    clip_fn: Callable[[Path, float, float, int, int], ClipFacecamDecision] | None,
+    presence_fn: Callable[[Path, PxBox, float, float], Presence] | None,
+    grab: Callable[[Path, float, int, int], Any] | None,
+    debug_image: Path | None,
+) -> ClipFacecamDecision | None:
+    """`cf source facecam <id> --candidate/--window`: the renderer's per-clip decision, shown, never stored."""
+    import time
+
+    from clipforge.render.facecam import (
+        default_clip_facecam,
+        default_presence,
+        draw_debug_clip,
+        draw_debug_facecrop,
+        draw_debug_stacked,
+        grab_frame,
+        pct_to_px,
+        presence_problem,
+    )
+
+    if candidate_id is not None:
+        cand = session.get(CandidateRow, candidate_id)
+        if cand is None or cand.source_id != source.id:
+            raise RegistryError(f"candidate {candidate_id} is not a candidate of source {source.id}")
+        start, end = float(cand.start_s), float(cand.end_s)
+    else:
+        assert window is not None
+        start, end = window
+    if not 0 <= start < end <= src.duration_s + 0.5:
+        raise RegistryError(f"window {start:.1f}-{end:.1f}s is outside the source (0-{src.duration_s:.1f}s)")
+    console.print(f"source {source.id}, window {start:.1f}-{end:.1f}s, campaign layout {campaign.layout}")
+    if campaign.facecam_box is not None:
+        box = pct_to_px(campaign.facecam_box, src.width, src.height)
+        presence = (presence_fn or default_presence)(path, box, start, end)
+        problem = presence_problem(presence)
+        console.print(
+            f"campaign {campaign.id} sets facecam_box: x {box.x}, y {box.y}, {box.w}x{box.h} px; "
+            + (f"stacked refused: {problem}" if problem else f"stacked (face in {presence.ratio:.0%} of the crops)")
+        )
+        return None
+    t0 = time.monotonic()
+    decision = (clip_fn or default_clip_facecam)(path, start, end, src.width, src.height)
+    console.print(f"read {decision.frames} of {decision.requested} frames in {time.monotonic() - t0:.1f}s")
+    for c in decision.clusters:
+        f = c.face
+        var = "-" if c.variation is None else f"{c.variation:.1f}"
+        console.print(
+            f"  {c.kind:7s} face at ({f.x + f.w // 2},{f.y + f.h // 2}) h {f.h}px ({f.h / src.height:.0%}), "
+            f"{c.hits}/{decision.frames} frames, score {c.score:.2f}, variation {var}: {c.verdict}"
+        )
+    console.print(f"decision: {decision.kind}: {decision.summary()}")
+    outcome = {
+        "overlay": "stacked (facecam panel over the gameplay)",
+        "camera_shot": "crop that follows the streamer's face",
+        "none": "",
+    }[decision.kind]
+    if campaign.layout in ("crop", "fit"):
+        console.print(f"campaign layout {campaign.layout}: rendered as {campaign.layout} (no facecam is looked for)")
+    elif decision.kind == "none":
+        fallback = "the gameplay crop (or fit)" if campaign.layout == "auto" else "nothing: the render is refused"
+        console.print(f"campaign layout {campaign.layout}: {fallback}")
+    else:
+        console.print(f"campaign layout {campaign.layout}: {outcome}")
+    if debug_image is not None and decision.debug_t is not None:
+        rgb = (grab or grab_frame)(path, round(decision.debug_t, 3), src.width, src.height)
+        if rgb is None:
+            raise RegistryError("could not read a frame for the debug image")
+        draw_debug_clip(rgb, decision, debug_image)
+        console.print(f"debug image: {debug_image} (t = {decision.debug_t:.1f}s)")
+        if decision.kind == "overlay" and decision.box is not None:
+            mock = debug_image.with_name(f"{debug_image.stem}_stacked.jpg")
+            draw_debug_stacked(rgb, decision.box, mock)
+            console.print(f"stacked mock: {mock}")
+        elif decision.kind == "camera_shot" and decision.face is not None:
+            mock = debug_image.with_name(f"{debug_image.stem}_facecrop.jpg")
+            draw_debug_facecrop(rgb, decision.face, mock)
+            console.print(f"face crop mock: {mock}")
+    return decision
+
+
 def source_facecam(
     session: Session,
     settings: Settings | None,
@@ -590,8 +680,17 @@ def source_facecam(
     detect_fn: Callable[[Path, list[tuple[float, float]]], FacecamDetection | None] | None = None,
     grab: Callable[[Path, float, int, int], Any] | None = None,
     probe_fn: Callable[[Path], Any] | None = None,
-) -> FacecamDetection | None:
+    candidate_id: int | None = None,
+    window: tuple[float, float] | None = None,
+    clip_fn: Callable[[Path, float, float, int, int], ClipFacecamDecision] | None = None,
+    presence_fn: Callable[[Path, PxBox, float, float], Presence] | None = None,
+) -> FacecamDetection | ClipFacecamDecision | None:
     """`cf source facecam <id>`: the facecam box used for a source's stacked layout.
+
+    With `--candidate <id>` or `--window START-END` it shows the per-clip decision the renderer makes for that window
+    (2026-12-18: overlay facecam -> stacked, full-screen camera shot -> face crop, or why neither), each face group it
+    weighed, and what each campaign layout would render; nothing is stored. With a campaign `facecam_box` it checks that
+    box over the window instead, as the renderer does.
 
     Shows the stored detection (current detector version), or runs one sampled inside the source's clip windows
     (`--redetect`, or none stored yet) and stores it; `--no-store` only shows it. A campaign's manual `facecam_box`
@@ -610,6 +709,11 @@ def source_facecam(
     path = Path(source.local_path)
     campaign = campaign_from_row(get_campaign(session, source.campaign_id))
     src = (probe_fn or probe)(path)
+    if candidate_id is not None or window is not None:
+        return _clip_facecam_check(
+            session, source, campaign, src, path, candidate_id=candidate_id, window=window, clip_fn=clip_fn,
+            presence_fn=presence_fn, grab=grab, debug_image=debug_image,
+        )  # fmt: skip
     detection = None if redetect else facecam_from_row(source)
     if detection is None and campaign.facecam_box is None:
         windows = clip_windows(session, source.id)

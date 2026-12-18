@@ -107,3 +107,78 @@ def test_no_store_shows_without_saving(factory: Factory, session: Session, tmp_p
     assert source_facecam(session, None, src.id, store=False, detect_fn=detect, probe_fn=lambda p: SRC) == FOUND
     assert src.facecam_json is None
     assert seen == [[(100.0, 130.0)]]  # sampled inside the source's clip windows
+
+
+# --- per-clip decision (--candidate / --window), 2026-12-18 ----------------------------------------------------
+
+
+def _camera(path: Path, start: float, end: float, w: int, h: int) -> Any:
+    from clipforge.render.facecam import ClipFacecamDecision, ClusterInfo
+    from clipforge.render.reframe import FaceBox
+
+    face = FaceBox(x=830, y=447, w=191, h=191, score=0.95)
+    curtain = ClusterInfo("camera", PxBox(x=147, y=103, w=211, h=211), 12, 0.59, 4.7, "score 0.59 under 0.75")
+    return ClipFacecamDecision(
+        kind="camera_shot", frames=12, requested=12, src_h=h, face=PxBox(x=830, y=447, w=191, h=191),
+        members=tuple((start + i, face) for i in range(9)), camera_share=0.75, variation=14.1, hits=9,
+        clusters=(curtain,), debug_t=start,
+    )  # fmt: skip
+
+
+def test_candidate_window_shows_the_per_clip_decision_and_stores_nothing(
+    factory: Factory, session: Session, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = _source(factory, tmp_path, layout="stacked")
+    cand = factory.candidate(src, start_s=31996.5 - 31000, end_s=32039.0 - 31000)
+    calls: list[tuple[float, float]] = []
+
+    def clip_fn(path: Path, start: float, end: float, w: int, h: int) -> Any:
+        calls.append((start, end))
+        return _camera(path, start, end, w, h)
+
+    out = tmp_path / "c80.jpg"
+    d = source_facecam(
+        session, None, src.id, candidate_id=cand.id, clip_fn=clip_fn, probe_fn=lambda p: SRC, grab=_grab,
+        debug_image=out,
+    )  # fmt: skip
+    assert d is not None
+    assert calls == [(996.5, 1039.0)]
+    assert src.facecam_json is None  # nothing stored
+    assert not session.scalars(select(EventRow).where(EventRow.entity == "source")).all()
+    text = capsys.readouterr().out
+    assert "decision: camera_shot: full-screen camera shot -> face crop" in text
+    assert "score 0.59 under 0.75" in text
+    assert "campaign layout stacked: crop that follows the streamer's face" in text
+    assert out.exists()
+    assert (tmp_path / "c80_facecrop.jpg").exists()
+
+
+def test_a_candidate_of_another_source_is_refused(factory: Factory, session: Session, tmp_path: Path) -> None:
+    src = _source(factory, tmp_path)
+    other = factory.candidate()
+    with pytest.raises(RegistryError, match="is not a candidate of source"):
+        source_facecam(session, None, src.id, candidate_id=other.id, clip_fn=_camera, probe_fn=lambda p: SRC)
+
+
+def test_a_window_works_too_and_a_campaign_box_is_checked_instead(
+    factory: Factory, session: Session, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from clipforge.render.facecam import Presence
+
+    src = _source(factory, tmp_path)
+    assert source_facecam(session, None, src.id, window=(10.0, 22.0), clip_fn=_camera, probe_fn=lambda p: SRC)
+    boxed = _source(factory, tmp_path, facecam_box={"x_pct": 72, "y_pct": 64, "w_pct": 25, "h_pct": 26})
+    seen: list[PxBox] = []
+
+    def presence(path: Path, box: PxBox, start: float, end: float) -> Presence:
+        seen.append(box)
+        return Presence(ratio=0.9, samples=24, face=PxBox(x=10, y=10, w=80, h=80), variation=12.0)
+
+    def never(*a: Any) -> Any:
+        raise AssertionError("per-clip detection must not run with a campaign box")
+
+    assert source_facecam(
+        session, None, boxed.id, window=(10.0, 22.0), clip_fn=never, presence_fn=presence, probe_fn=lambda p: SRC
+    ) is None  # fmt: skip
+    assert len(seen) == 1
+    assert "sets facecam_box" in capsys.readouterr().out

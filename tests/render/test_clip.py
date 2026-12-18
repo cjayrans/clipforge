@@ -13,7 +13,7 @@ from clipforge.config import AppConfig
 from clipforge.qa.probe import ProbeResult, probe
 from clipforge.render.clip import ClipRequest, render_candidate
 from clipforge.render.encode import RenderError
-from clipforge.render.facecam import Presence
+from clipforge.render.facecam import ClipFacecamDecision, Presence
 from clipforge.render.reframe import Detector, FaceBox
 from clipforge.render.saliency import MotionSample
 from clipforge.render.shots import Shot
@@ -60,6 +60,9 @@ class Fakes:
         self.motion_calls = 0
         self.presence = Presence(ratio=0.0, samples=0)
         self.presence_calls = 0
+        # per-clip facecam decision (render.facecam.clip_facecam); the default finds nothing
+        self.clip_facecam = ClipFacecamDecision(kind="none", frames=12, requested=12, reason="no facecam in the clip")
+        self.clip_facecam_calls: list[tuple[float, float]] = []
 
     def probe(self, path: Path) -> ProbeResult:
         return OUT if path.suffix == ".mp4" and path.name.startswith("clip_") else self.src
@@ -87,6 +90,10 @@ class Fakes:
         self.presence_calls += 1
         return self.presence
 
+    def clip_facecam_fn(self, path: Path, start: float, end: float, w: int, h: int) -> ClipFacecamDecision:
+        self.clip_facecam_calls.append((start, end))
+        return self.clip_facecam
+
     def render(self, req: ClipRequest, app: AppConfig) -> Any:
         return render_candidate(
             req,
@@ -97,6 +104,7 @@ class Fakes:
             run=self.run,
             presence_fn=self.presence_fn,
             motion_fn=self.motion_fn,
+            clip_facecam_fn=self.clip_facecam_fn,
         )
 
 

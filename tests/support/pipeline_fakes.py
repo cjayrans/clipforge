@@ -86,6 +86,17 @@ class FakeRender:
         self.facecam_windows: list[list[tuple[float, float]]] = []
         self.facecam_result: Any = None  # render.facecam.FacecamDetection or None (detection could not run)
         self.face_ratio: float | None = None
+        from clipforge.render.facecam import ClipFacecamDecision
+
+        # the per-clip layout decision (render.facecam.clip_facecam); the default finds nothing
+        self.clip_facecam_result: Any = ClipFacecamDecision(
+            kind="none", frames=12, requested=12, reason="fake: no facecam in the clip"
+        )
+        self.clip_facecam_calls: list[tuple[float, float]] = []
+
+    def clip_facecam(self, path: Path, start: float, end: float, w: int, h: int) -> Any:
+        self.clip_facecam_calls.append((start, end))
+        return self.clip_facecam_result
 
     def facecam(self, path: Path, windows: list[tuple[float, float]]) -> Any:
         self.facecam_calls.append(path)
@@ -139,6 +150,7 @@ class FakeRender:
             "run": self.run,
             "motion_fn": self.motion,
             "presence_fn": self.presence,
+            "clip_facecam_fn": self.clip_facecam,
         }
 
 

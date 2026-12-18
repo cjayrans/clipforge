@@ -33,9 +33,11 @@ render/QA error) is already recorded by that module (status + alert); the run co
 source or candidate. An unexpected exception is rolled back, written as a `pipeline_stage_failed` alert, and the run
 moves on. `SpendCapReached` from any paid call stops the whole run and pauses it (COMPLIANCE #12).
 
-Layouts (feat/reframe): before a game clip renders, the source's facecam is resolved once (`resolve_facecam`: the
-campaign's manual `facecam_box`, else the result stored on `sources.facecam_json`, else a detection run that is then
-stored, "none" included, with an events row). The clip row records the layout used and the render time.
+Layouts (feat/reframe; per clip since 2026-12-18): a game clip's facecam is decided by the renderer from the clip's own
+frames (`render.facecam.clip_facecam`: an overlay facecam gives stacked, a full-screen camera shot of the streamer a
+face-following crop), because one stream can change layout several times. Only a campaign's manual `facecam_box` is
+passed in (`campaign_facecam`). The per-source detection (`resolve_facecam`, stored on `sources.facecam_json`) is kept
+for the vision keyframe check, best effort. The clip row records the layout used and the render time.
 `cf clip relayout` re-renders clips that are still pending review with the current layout code (`relayout_clips`):
 same window, hook and captions, a fresh `rendered_at`, so the bot sends a new preview and any approval must be new.
 
@@ -443,8 +445,15 @@ class _RenderInputs:
     captions: dict[Platform, str]
     title: str | None
     source_id: int = 0
-    facecam: FacecamSpec | None = None  # filled by resolve_facecam outside any transaction
+    facecam: FacecamSpec | None = None  # the campaign's manual box (campaign_facecam); None = decided per clip
     source_recorded_at: datetime | None = None  # finder-v3: the campaign recency rule (invariant 13)
+
+
+def campaign_facecam(campaign: Campaign) -> FacecamSpec | None:
+    """The campaign's manual facecam box for a game clip, or None (the renderer then decides per clip)."""
+    if campaign.content_kind != "game" or campaign.layout in ("crop", "fit") or campaign.facecam_box is None:
+        return None
+    return FacecamSpec(origin="campaign", box_pct=campaign.facecam_box)
 
 
 def resolve_facecam(
@@ -1160,8 +1169,7 @@ class Pipeline:
                                            f"source {exc.source_id}: no copy for more candidates: {exc}")  # fmt: skip
                 self._problem(f"candidate {cand_id}: {exc}")
                 return
-        facecam = resolve_facecam(self.settings, self.factory, self.deps, inputs.source_id, inputs.campaign)
-        inputs = replace(inputs, facecam=facecam)
+        inputs = replace(inputs, facecam=campaign_facecam(inputs.campaign))  # else decided per clip by the renderer
         try:
             manifest, report = _render_and_qa(self.settings, self.deps, inputs, start_s=start, end_s=end, hook=hook)
         except RENDER_ERRORS as exc:
@@ -1248,8 +1256,23 @@ class Pipeline:
                 message = f"candidate {cand_id} dropped: render failed again: {text}"
             else:
                 message = f"candidate {cand_id}: render failed (retried next night): {text}"
-            alerts.raise_alert(s, alerts.RENDER_FAILED, cand_id, message)
+            alerts.raise_alert(s, alerts.RENDER_FAILED, cand_id, message + _layout_rule_note(s, cand, text))
         self._problem(f"render candidate {cand_id}: {text}")
+
+
+def _layout_rule_note(session: Session, cand: CandidateRow | None, text: str) -> str:
+    """For a layout failure of a campaign set to stacked: what its layout requires, so the diagnosis never suggests
+    rendering the clip without the streamer (2026-12-17: it suggested "a fallback layout without a facecam")."""
+    if cand is None or "no layout fits this clip" not in text:
+        return ""
+    src = session.get(SourceRow, cand.source_id)
+    camp = session.get(CampaignRow, src.campaign_id) if src is not None else None
+    if camp is None or camp.layout != "stacked":
+        return ""
+    return (
+        " [campaign layout stacked: the streamer must stay on screen, as a facecam panel or a crop on the streamer's"
+        " face; a layout without the streamer would break the campaign's rules]"
+    )
 
 
 def run_once(settings: Settings, *, deps: PipelineDeps | None = None) -> RunReport:
@@ -1389,8 +1412,7 @@ def _finish_rerender(
     deps = deps or PipelineDeps()
     new_path: str | None = None
     try:
-        facecam = resolve_facecam(settings, factory, deps, job.inputs.source_id, job.inputs.campaign)
-        job = replace(job, inputs=replace(job.inputs, facecam=facecam))
+        job = replace(job, inputs=replace(job.inputs, facecam=campaign_facecam(job.inputs.campaign)))
         hook, captions, title = job.hook, job.inputs.captions, job.inputs.title
         if job.kind == "new_hook":
             client = _build_claude(settings, factory, deps)

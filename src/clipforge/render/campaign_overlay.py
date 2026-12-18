@@ -294,9 +294,12 @@ class TextPlacement:
     caption_rect: Rect
 
 
-def hook_spots(styles: Iterable[Style], overlay: OverlayPlacement | None, panel: Rect | None) -> list[int]:
+def hook_spots(
+    styles: Iterable[Style], overlay: OverlayPlacement | None, panel: Rect | None, face: Rect | None = None
+) -> list[int]:
     """Hook centres to try. Default layouts keep the hook at its default spot only. With a facecam panel (stacked),
-    also just under the overlay's visible area and just under the panel (the hook must never cover the face)."""
+    also just under the overlay's visible area and just under the panel (the hook must never cover the face). A face
+    crop (a face but no panel) also tries just under the face, for a face high in the frame."""
     styles = list(styles)
     half = hook_half_height(styles)
     if panel is not None:  # stacked: the bottom of the facecam panel (over the chest; the face check decides) first
@@ -308,6 +311,8 @@ def hook_spots(styles: Iterable[Style], overlay: OverlayPlacement | None, panel:
         spots = [DEFAULT_HOOK_CY]
         if overlay is not None:
             spots.append(round(overlay.opaque_rect.y1 + MARGIN_PX + half))
+        if face is not None:
+            spots.append(round(face.y1 + MARGIN_PX + half))
     return list(dict.fromkeys(spots))
 
 
@@ -366,7 +371,7 @@ def place_texts(
         if problems:
             raise OverlayPlacementError("; ".join(problems))
     tried: list[str] = []
-    for cy in hook_spots(styles, overlay, panel):
+    for cy in hook_spots(styles, overlay, panel, face):
         band = hook_band(styles, cy)
         problems = hook_problems(band, styles, overlay, face)
         if not problems:

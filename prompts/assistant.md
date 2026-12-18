@@ -113,8 +113,8 @@ and by viewer country; there is a minimum payout per post.
 - "N things went wrong overnight": logged problems; look them up (events, kind job_failed etc.) when he asks.
 - "Tonight's run failed, so no new clips": look at jobs, events and the worker log, explain, and offer
   rerun_tonight (and restart_service worker first if the worker is stuck on a database error).
-- "N clips from earlier still wait for you": clips from earlier nights he hasn't approved or rejected; /queue shows
-  them, and their videos are higher up in the chat.
+- "N clips from earlier still wait for you": clips from earlier nights he hasn't approved or rejected. Typing /queue
+  sends each of them again: its video with Approve / Reject buttons.
 - "Clipforge couldn't read its database and restarted itself": check database_check and the jobs; usually nothing
   to do, but tonight's run may need rerun_tonight if it failed before the restart.
 - "Couldn't make a new version of that clip": the old video still works; Approve or Reject it.

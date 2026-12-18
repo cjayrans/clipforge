@@ -6,14 +6,17 @@
 - **fit**: the whole source over a blurred copy of itself (PRD F16, the old default).
 
 `candidates` gives the order a render tries them in: a campaign's `layout: auto` tries stacked (only when a facecam
-is known), then crop, then fit; a set layout is tried alone. The renderer (`render.clip`) moves on when a layout's
-prerequisites fail (no face in the facecam box over the clip, a source too narrow to crop) or when the hook, the "Ad"
-label, the captions and a campaign overlay cannot all be placed clear of each other, the platform UI and the face
-(`render.campaign_overlay.place_texts`). Nothing here is campaign-specific.
+is known or will be looked for in the clip's own frames), then crop, then fit; a set layout is tried alone. A game
+clip that turns out to be a full-screen camera shot of the streamer is rendered as `crop` with a crop that follows the
+face (`face_rect_crop` is its keep-out; render.facecam decides it). The renderer (`render.clip`) moves on when a
+layout's prerequisites fail (no face in the facecam box over the clip, a source too narrow to crop) or when the hook,
+the "Ad" label, the captions and a campaign overlay cannot all be placed clear of each other, the platform UI and the
+face (`render.campaign_overlay.place_texts`). Nothing here is campaign-specific.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 from clipforge.schemas import LayoutName, PxBox, Rect, RenderedLayout
@@ -71,3 +74,25 @@ def face_rect_out(face_in_crop: PxBox, facecam: PxBox) -> Rect:
     x1 = min(FRAME_W, int((face_in_crop.x + face_in_crop.w + px) * sx) + 1)
     y1 = min(FACECAM_PANEL_H, int((face_in_crop.y + face_in_crop.h + py) * sy) + 1)
     return Rect(x0=x0, y0=y0, x1=max(x1, x0 + 1), y1=max(y1, y0 + 1))
+
+
+def face_rect_crop(face: PxBox, crop_x: int, crop_w: int, src_h: int) -> Rect:
+    """A face (source px) in the output frame of a full-height crop starting at `crop_x`, padded by FACE_PAD_FRAC,
+    clipped to the frame (the keep-out for the hook, the label and the overlay in a face crop)."""
+    sx, sy = FRAME_W / crop_w, FRAME_H / src_h
+    px, py = FACE_PAD_FRAC * face.w, FACE_PAD_FRAC * face.h
+    x0 = max(0, int((face.x - px - crop_x) * sx))
+    y0 = max(0, int((face.y - py) * sy))
+    x1 = min(FRAME_W, int((face.x + face.w + px - crop_x) * sx) + 1)
+    y1 = min(FRAME_H, int((face.y + face.h + py) * sy) + 1)
+    return Rect(x0=x0, y0=y0, x1=max(x1, x0 + 1), y1=max(y1, y0 + 1))
+
+
+def union(rects: Sequence[Rect]) -> Rect:
+    """The smallest rect holding all of `rects` (at least one)."""
+    return Rect(
+        x0=min(r.x0 for r in rects),
+        y0=min(r.y0 for r in rects),
+        x1=max(r.x1 for r in rects),
+        y1=max(r.y1 for r in rects),
+    )

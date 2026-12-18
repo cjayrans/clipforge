@@ -270,9 +270,28 @@ def source_facecam(
         Path | None,
         typer.Option(help="Write a JPEG of a sample frame with the face/facecam boxes (and a *_stacked.jpg preview)."),
     ] = None,
+    candidate: Annotated[
+        int | None, typer.Option(help="Show the renderer's per-clip decision for this candidate's window.")
+    ] = None,
+    window: Annotated[
+        str | None, typer.Option(help='Show the per-clip decision for a window of the source, "START-END" seconds.')
+    ] = None,
 ) -> None:
-    """Show the facecam box of a source (detecting it if needed; stored on the source)."""
-    _delegate(ctx, "source facecam", source_id, redetect=redetect, store=not no_store, debug_image=debug_image)
+    """Show the facecam box of a source (detecting it if needed; stored on the source), or with --candidate/--window
+    the layout the renderer would pick for one clip (nothing stored)."""
+    if candidate is not None and window is not None:
+        raise typer.BadParameter("use --candidate or --window, not both")
+    span: tuple[float, float] | None = None
+    if window is not None:
+        try:
+            a, b = (float(v) for v in window.split("-", 1))
+        except ValueError as exc:
+            raise typer.BadParameter('--window must look like "28184-28196"') from exc
+        span = (a, b)
+    _delegate(
+        ctx, "source facecam", source_id, redetect=redetect, store=not no_store, debug_image=debug_image,
+        candidate_id=candidate, window=span,
+    )  # fmt: skip
 
 
 @source_app.command("shadow-rank")

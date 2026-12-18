@@ -12,7 +12,9 @@ question, and Carson found out from his phone. This runs the real request shapes
 - Telegram: the bot token works and the owner chat is reachable (no message is sent).
 - Upload-Post: every platform of every account set is connected to its profile and needs no re-login.
 - Content Rewards: each active campaign's page opens signed in and still takes submissions (one paced read).
-- Local: the database, the worker's heartbeat and jobs record, and disk space for a night's VOD.
+- Local: the database, the worker's heartbeat and jobs record, every running service on the same build (2026-12-18: a
+  partial deploy left the worker on old code that could no longer read the shared config), and disk space for a
+  night's VOD.
 
 It never publishes, approves, joins, submits or sends a Telegram message. A failure is recorded as a
 `selftest_failed` alert, which reaches Telegram in plain words and gets a diagnosis. Cost: about $0.05 a run.
@@ -84,6 +86,29 @@ def check_worker(settings: Settings, factory: sessionmaker[Session], now: dateti
         if not isinstance(data, dict):
             raise RuntimeError("the jobs record is not an object")
     return f"heartbeat {age:.0f} s ago; jobs record readable"
+
+
+SERVICES = ("worker", "bot", "chat")
+
+
+def check_same_code(settings: Settings, factory: sessionmaker[Session], now: datetime) -> str:
+    """Every running service (fresh heartbeat) started from the code this check runs (`heartbeat.code_fingerprint`)."""
+    mine = heartbeat.code_fingerprint()
+    running: list[str] = []
+    problems: list[str] = []
+    for name in SERVICES:
+        age = heartbeat.age_s(settings.heartbeat_dir, name)
+        if age is None or age > HEARTBEAT_MAX_S:
+            continue  # not running (the worker check reports a missing worker)
+        running.append(name)
+        theirs = heartbeat.code_of(settings.heartbeat_dir, name)
+        if theirs is None:
+            problems.append(f"the {name} started before this check existed (older code): recreate it (make up)")
+        elif theirs != mine:
+            problems.append(f"the {name} runs different code than this build: recreate it (make up)")
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    return f"{', '.join(running) or 'no service'} on this build ({mine})"
 
 
 def check_disk(settings: Settings, factory: sessionmaker[Session], now: datetime) -> str:
@@ -290,6 +315,7 @@ def check_content_rewards(settings: Settings, factory: sessionmaker[Session], no
 CHECKS: tuple[tuple[str, Check], ...] = (
     ("database", check_database),
     ("worker", check_worker),
+    ("same code", check_same_code),
     ("disk", check_disk),
     ("telegram", check_telegram),
     ("claude assistant", check_assistant),

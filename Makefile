@@ -24,7 +24,13 @@ help:
 
 # --- Docker lifecycle ---------------------------------------------------------------------------------
 
-up: ## Build and start the services, wait until healthy, then run the live self-test
+up: ## Build and start every service together (refused while a clip-making run is going; FORCE=1), then the self-test
+	@started=$$($(COMPOSE) exec -T worker cat /app/data/heartbeat/clip_run.json 2>/dev/null); \
+	if [ -n "$$started" ] && [ -z "$(FORCE)" ]; then \
+	  echo "A clip-making run is in progress: $$started"; \
+	  echo "Deploying now would kill it. Wait until it ends (its summary reaches Telegram), or: make up FORCE=1"; \
+	  exit 1; \
+	fi
 	$(COMPOSE) up -d --build --wait
 	$(COMPOSE) exec -T worker cf selftest
 

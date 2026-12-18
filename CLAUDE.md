@@ -44,8 +44,9 @@ note in your summary, because four parallel branches depend on it.
   `auto_register_vods`. Moments come from viewer clips + chat spikes + a Gemini skim, judged by Gemini watching
   the video; the transcript only feeds captions, hooks and evidence. Approval in Telegram stays mandatory.
 - Game footage: campaign `layout` (default `auto`: facecam stacked over a gameplay crop when a facecam is found, else a
-  9:16 gameplay crop, else the blurred-background fit; PRD F16). Silent footage is unsupported; flag it (PRD F17),
-  don't produce weak clips.
+  9:16 gameplay crop, else the blurred-background fit; PRD F16). The facecam is decided per clip from the clip's own
+  frames (a stream can change layout); a full-screen camera shot of the streamer gets a crop that follows the face,
+  also for `stacked` campaigns (2026-12-18). Silent footage is unsupported; flag it (PRD F17), don't produce weak clips.
 - A campaign's footage link may be a folder. Register each file separately; still download only registered URLs.
 - Pay differs per platform and by viewer country (PRD F15). Never assume one CPM.
 

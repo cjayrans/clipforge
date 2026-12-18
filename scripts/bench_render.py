@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     from clipforge.qa.probe import probe
     from clipforge.render.clip import ClipRequest, mediapipe_detector, render_candidate
     from clipforge.render.encode import run_ffmpeg, sha256_file
-    from clipforge.render.facecam import FacecamSpec, Presence, default_presence
+    from clipforge.render.facecam import FacecamSpec, Presence, default_clip_facecam, default_presence
     from clipforge.render.saliency import motion_samples
     from clipforge.render.shots import detect_shots
     from clipforge.schemas import FacecamBoxPct, PxBox, Transcript, Word
@@ -241,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
                 run=t.wrap("encode", run_ffmpeg),
                 presence_fn=t.wrap("facecam", presence),
                 motion_fn=t.wrap("saliency", motion_samples),
+                clip_facecam_fn=t.wrap("facecam", default_clip_facecam),  # per-clip decision (no --facecam-box)
             )
             wall = time.perf_counter() - t0
             with t.span("qa_io"):

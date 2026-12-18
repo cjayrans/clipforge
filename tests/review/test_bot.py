@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -231,7 +232,7 @@ async def test_status_queue_costs_skip_commands(deps: BotDeps) -> None:
     ):
         update = make_update(OWNER)
         await command(update, ctx)
-        assert needle in update.effective_message.reply_text.await_args.args[0]
+        assert needle in update.effective_message.reply_text.await_args_list[0].args[0]
     update = make_update(OWNER)
     await bot.cmd_skip(update, ctx)
     assert "skipped" in update.effective_message.reply_text.await_args.args[0]
@@ -284,3 +285,30 @@ def test_build_application_registers_a_gate_before_handlers(bot_settings: Settin
     assert app.bot_data["deps"].settings is bot_settings
     # the token is not stored anywhere we log; the Application holds it only inside its bot
     assert "fake-token" not in repr(app.bot_data["deps"])
+
+
+async def test_queue_sends_the_waiting_clips_again_with_their_buttons(
+    deps: BotDeps, factory: Factory, session: Session, tmp_path: Path
+) -> None:
+    """2026-12-18: the summary said "type /queue to see them", but /queue only listed slots; Carson never got the
+    videos (the first ones were far up the chat) and could not approve anything."""
+    from clipforge.review.previews import preview_flag
+    from clipforge.review.service import set_flag
+
+    clip = pending_clip(factory, session)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"x" * 100)
+    clip.path = str(video)
+    set_flag(session, preview_flag(clip.id), clip.rendered_at.isoformat())  # its preview went out long ago
+    session.commit()
+    update = make_update(OWNER)
+    await bot.cmd_queue(update, make_context(deps))
+    videos = [s for s in deps.notifier.sent if s.kind == "video"]  # type: ignore[attr-defined]
+    assert len(videos) == 1
+    assert videos[0].path == video
+    assert any(str(clip.id) in d for d in callback_data(videos[0].keyboard))  # Approve / Reject for this clip
+    nothing = make_update(OWNER)
+    session.delete(clip)
+    session.commit()
+    await bot.cmd_queue(nothing, make_context(deps))
+    assert "No clips are waiting for your review." in nothing.effective_message.reply_text.await_args.args[0]

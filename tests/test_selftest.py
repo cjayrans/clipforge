@@ -144,3 +144,28 @@ def test_gemini_ping_goes_through_the_caps_and_records_cost(settings: Settings, 
     assert "temperature" not in sent[0]
     with session_scope(db) as s:
         assert s.scalars(select(CostRow)).all()  # the real call's usage is recorded
+
+
+def test_every_running_service_must_run_this_build(settings: Settings, db: sessionmaker[Session]) -> None:
+    """2026-12-18: the worker ran older code than the bot for hours after a partial deploy."""
+    from clipforge import heartbeat
+
+    hb = settings.heartbeat_dir
+    for name in ("worker", "bot"):
+        heartbeat.beat(hb, name)  # also records this build for the service
+    assert "worker, bot on this build" in selftest.check_same_code(settings, db, NOW)
+    (hb / "bot.code").write_text("0123456789ab\n")
+    with pytest.raises(RuntimeError, match="the bot runs different code than this build"):
+        selftest.check_same_code(settings, db, NOW)
+    (hb / "bot.code").unlink()
+    with pytest.raises(RuntimeError, match="the bot started before this check existed"):
+        selftest.check_same_code(settings, db, NOW)
+    (hb / "bot").unlink()  # not running: not checked
+    assert "worker on this build" in selftest.check_same_code(settings, db, NOW)
+
+
+def test_the_code_fingerprint_is_stable() -> None:
+    from clipforge import heartbeat
+
+    assert heartbeat.code_fingerprint() == heartbeat.code_fingerprint()
+    assert len(heartbeat.code_fingerprint()) == 12

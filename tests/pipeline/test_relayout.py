@@ -1,7 +1,8 @@
 """`cf clip relayout` (feat/reframe): re-render clips waiting for review with the current layout code.
 
 Only PENDING_REVIEW clips; same window, hook and captions; a fresh rendered_at (old approvals stale, a new preview is
-due); the source's facecam is detected once and stored; a failure keeps the old file."""
+due); the facecam is decided per clip from the clip's own frames (2026-12-18), a campaign's manual box is used as is;
+a failure keeps the old file."""
 
 from __future__ import annotations
 
@@ -14,23 +15,26 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from clipforge.config import Settings
-from clipforge.db import CandidateRow, ClipRow, EventRow, SourceRow, session_scope
+from clipforge.db import CampaignRow, CandidateRow, ClipRow, EventRow, SourceRow, session_scope
 from clipforge.pipeline import PipelineDeps, relayout_clips, relayout_one, run_once
-from clipforge.render.facecam import FacecamDetection, Presence
+from clipforge.render.facecam import ClipFacecamDecision, Presence
 from clipforge.review.previews import clips_needing_preview, preview_flag
 from clipforge.review.service import set_flag
 from clipforge.schemas import ClipState, PxBox
 from tests.support.pipeline_fakes import FakeRender
 from tests.support.pipeline_fixtures import add_campaign
 
-FOUND = FacecamDetection(
-    status="found",
-    src_w=1920,
+LIVE = Presence(ratio=0.9, samples=60, face=PxBox(x=172, y=64, w=100, h=110), variation=20.0)
+OVERLAY = ClipFacecamDecision(
+    kind="overlay",
+    frames=12,
+    requested=12,
     src_h=1080,
-    hits=31,
-    samples=40,
     box=PxBox(x=1400, y=700, w=444, h=264),
     face=PxBox(x=1572, y=764, w=100, h=110),
+    presence=LIVE,
+    variation=20.0,
+    hits=12,
 )
 
 
@@ -81,8 +85,7 @@ def test_first_render_without_a_facecam_is_a_crop(db: sessionmaker[Session], pen
 def test_relayout_moves_a_pending_clip_to_stacked_and_keeps_its_copy(
     pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, render: FakeRender, pending: list[int]
 ) -> None:
-    render.facecam_result = FOUND
-    render.presence_result = Presence(ratio=0.9, samples=60, face=PxBox(x=172, y=64, w=100, h=110), variation=20.0)
+    render.clip_facecam_result = OVERLAY
     render.face_ratio = 0.9
     before, cand_before = _snapshot(db, pending[0])
     with session_scope(db) as s:
@@ -108,34 +111,44 @@ def test_relayout_moves_a_pending_clip_to_stacked_and_keeps_its_copy(
         assert any(d.startswith("relayout: crop -> stacked") for d in details)
 
 
-def test_facecam_is_detected_once_per_source(
+def test_render_decides_the_facecam_per_clip(
     pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, render: FakeRender, pending: list[int]
 ) -> None:
-    render.facecam_result = FOUND
-    calls_after_nightly = len(render.facecam_calls)  # the nightly run tried (fake: could not run, nothing stored)
-    assert calls_after_nightly >= 1
+    """2026-12-18: one stream changed layout three times, so one stored box per source picked a curtain. Render and
+    relayout never run or read the per-source detection; each clip is decided from its own window."""
+    render.clip_facecam_result = OVERLAY
+    render.face_ratio = 0.9  # QA's own check of the rendered facecam panel
+    source_calls = len(render.facecam_calls)
+    with session_scope(db) as s:
+        stored_before = s.scalars(select(SourceRow)).one().facecam_json
+    render.clip_facecam_calls.clear()
     for cid in pending[:2]:
-        assert relayout_one(pipe_settings, db, cid, deps).ok
-    assert len(render.facecam_calls) == calls_after_nightly + 1
+        assert relayout_one(pipe_settings, db, cid, deps).new_layout == "stacked"
+    assert len(render.facecam_calls) == source_calls  # no per-source detection from render
     with session_scope(db) as s:
-        windows = sorted((c.start_s, c.end_s) for c in s.scalars(select(CandidateRow)))
-    assert sorted(render.facecam_windows[-1]) == windows  # detection samples inside the source's clip windows
-    with session_scope(db) as s:
-        src = s.scalars(select(SourceRow)).one()
-        assert src.facecam_json is not None
-        assert src.facecam_json["status"] == "found"
-        events = [e.detail for e in s.scalars(select(EventRow).where(EventRow.entity == "source"))]
-        assert any(d.startswith("facecam x 1400, y 700, 444x264 px") for d in events)
+        assert s.scalars(select(SourceRow)).one().facecam_json == stored_before
+        windows = []
+        for cid in pending[:2]:
+            clip = s.get(ClipRow, cid)
+            assert clip is not None
+            cand = s.get(CandidateRow, clip.candidate_id)
+            assert cand is not None
+            windows.append((cand.start_s, cand.end_s))
+    assert render.clip_facecam_calls == windows  # each clip sampled inside its own window
 
 
-def test_a_stored_none_result_is_not_detected_again(
+def test_a_campaign_facecam_box_is_used_without_detection(
     pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, render: FakeRender, pending: list[int]
 ) -> None:
-    render.facecam_result = FacecamDetection(status="none", src_w=1920, src_h=1080, hits=3, samples=40)
-    calls = len(render.facecam_calls)
-    assert relayout_one(pipe_settings, db, pending[0], deps).new_layout == "crop"
-    assert relayout_one(pipe_settings, db, pending[1], deps).new_layout == "crop"
-    assert len(render.facecam_calls) == calls + 1
+    with session_scope(db) as s:
+        s.execute(update(CampaignRow).values(facecam_box={"x_pct": 72, "y_pct": 64, "w_pct": 25, "h_pct": 26}))
+    render.presence_result = LIVE
+    render.face_ratio = 0.9
+    render.clip_facecam_calls.clear()
+    r = relayout_one(pipe_settings, db, pending[0], deps)
+    assert r.ok, r.message
+    assert r.new_layout == "stacked"
+    assert render.clip_facecam_calls == []  # the campaign's box wins; only its presence over the clip is checked
 
 
 @pytest.mark.parametrize(
@@ -205,3 +218,27 @@ def test_wait_for_previews_counts_sent_previews(
         assert clip is not None
         set_flag(s, preview_flag(pending[0]), clip.rendered_at.isoformat())
     assert wait_for_previews(db, results, timeout_s=0) == 1
+
+
+def test_a_stacked_campaign_clip_without_a_facecam_fails_with_the_rule_in_the_alert(
+    pipe_settings: Settings, db: sessionmaker[Session], deps: PipelineDeps, mocked_http: respx.MockRouter
+) -> None:
+    """2026-12-17: the alert only said "no facecam found", and the diagnosis suggested a layout without the streamer.
+    The alert now carries the per-clip reason and what the campaign's layout requires."""
+    from clipforge.review import alerts
+
+    add_campaign(db, pipe_settings, content_kind="game", layout="stacked")
+    report = run_once(pipe_settings, deps=deps)
+    assert report.ready == 0
+    with session_scope(db) as s:
+        details = [
+            e.detail
+            for e in s.scalars(
+                select(EventRow).where(
+                    EventRow.entity == alerts.ALERT_ENTITY, EventRow.to_state == alerts.RENDER_FAILED
+                )
+            )
+        ]
+    assert details
+    assert all("stacked: fake: no facecam in the clip" in d for d in details)
+    assert all("[campaign layout stacked: the streamer must stay on screen" in d for d in details)

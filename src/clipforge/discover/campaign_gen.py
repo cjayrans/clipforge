@@ -6,7 +6,8 @@ operator confirmation re-checks the campaign from it). Registered ACTIVE only wh
 (`compliance.assert_rules_all_supported`, invariant 16), PAUSED otherwise.
 
 Rules that change the render: `show_streamer_face` and `streamer_focus` set `layout: stacked` (facecam on top; a
-clip without a facecam is never rendered another way), `overlay_image` sets `overlay` (found and placed by
+full-screen camera shot of the streamer gets a crop that follows the face; a clip without the streamer on screen is
+never rendered), `overlay_image` sets `overlay` (found and placed by
 `discover/assets.py`), `creative_quality` and `copy_style` texts go to `copy_style_notes` (hooks, captions and the
 Gemini judge read them).
 A Twitch streamer campaign gets `twitch_game` from `discovery.twitch_game`: only the parts of its streams where that
@@ -134,7 +135,8 @@ def build_campaign(
 
 
 def layout_for(rules: Sequence[CampaignRule]) -> str:
-    """`stacked` (facecam on top, never another layout) when a supported rule requires the streamer's face."""
+    """`stacked` when a supported rule requires the streamer's face: the facecam on top, or a crop that follows the
+    face for a full-screen camera shot (render.facecam); never a layout without the streamer."""
     face = _supported(rules, "show_streamer_face") or _supported(rules, "streamer_focus")
     return "stacked" if face else "auto"
 

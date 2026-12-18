@@ -174,23 +174,34 @@ reports it completed. It never re-sends (the post keeps its `upload_post_job`; i
   are further apart than the crop width → `fit_blur` mode (scaled source over blurred, zoomed copy). Output
   `schemas.CropPlan` (per shot: mode, x, w, h). Talk footage only (game footage uses the layouts below).
 - `layout.py` (pure): the layouts of game footage and the order they are tried. Campaign `layout: auto` →
-  **stacked** (facecam box scaled into a 1080×640 top panel, gameplay crop at 1080:1280 below, `vstack`) when a
-  facecam is known, then **crop** (full-height 9:16 gameplay crop), then **fit** (`fit_blur`). A layout is skipped
+  **stacked** (facecam box scaled into a 1080×640 top panel, gameplay crop at 1080:1280 below, `vstack`) when the
+  clip has a facecam (or is a full-screen camera shot: then a face-following `crop`), then **crop** (full-height 9:16
+  gameplay crop), then **fit** (`fit_blur`). A layout is skipped
   when its prerequisites fail (stacked: a face in the facecam box in ≥ 60 % of the clip's sampled frames; crop: the
   source is wider than 9:16) or when `campaign_overlay.place_texts` cannot place hook, label, captions and overlay
   clear of each other, the platform UI and the face; the reasons go to `manifest.layout_reason`.
-- `facecam.py` (detector v2): once per source, 40 frames sampled **inside the source's clip windows** (its
-  candidates; the whole source only when it has none). Each frame is classified: **full-screen camera** when a face is
-  ≥ 25 % of the frame height (whole frame and frame-height tiles), else **gameplay**; only gameplay frames count (≥ 8
-  needed). Small faces come from overlapping tiles (BlazeFace short-range sees 128×128, so a small facecam face needs
-  tiling), NMS; pure core `pick_facecam` clusters face centres over gameplay frames (in-game faces move, the facecam
-  does not). The cluster must be in ≥ 60 % of gameplay frames and its face region must **change over time**
-  (`face_variation` ≥ 6 grey levels: a picture or poster on the wall does not), then median face box, padded to the
-  panel aspect (2.4 × face height, face 45 % down). Stored on `sources.facecam_json` with the counts and the reason
-  ("none" too; v1 results are ignored and re-detected). A campaign `facecam_box` (percent of the frame) skips
-  detection. Per clip, `face_presence` decides from the clip's own frames: a varying face in the facecam box in
-  ≥ 60 % of crops and at most half the clip's whole frames full-screen camera, else no stacked.
-  `cf source facecam <id> [--redetect] [--no-store] --debug-image` draws what was found.
+- `facecam.py` (detector v3, 2026-12-18): **per clip**, because one stream can change layout several times (a corner
+  facecam while chatting, an IRL segment without one, gameplay with the facecam in another corner, a minute on
+  full-screen camera); one box per source picked a curtain on 2026-12-17. `clip_facecam` reads 12 whole frames inside
+  the clip; small faces come from overlapping tiles (BlazeFace short-range sees 128×128), NMS; faces are grouped by
+  centre (`cluster_faces`). Pure core `decide_clip_facecam`:
+  1. **camera shot** first in a still scene (`scene_change` < 18 grey levels; measured: a camera on his room 9–11,
+     gameplay 23–39): a confident (median score ≥ 0.75), changing (`face_variation` ≥ 2.5) face ≥ 15 % of the frame
+     height in ≥ 60 % of the frames → `crop` with the talk face planner fed those faces (`camera_shot_detector`),
+     hook/label/overlay kept off the face (`layout.face_rect_crop`). Photos and decorations in his room are then not
+     mistaken for a facecam.
+  2. **overlay**: a group of faces at one spot in ≥ 60 % of the frames, median height < 15 % of the frame (measured
+     facecam faces 97–156 px of 1080, camera faces 175–304), changing; at most 2 groups get the presence check
+     (`face_presence`: a changing face in ≥ 60 % of the 2 fps crops of the padded box) → **stacked** with that box.
+     In a changing scene it wins over a big face (a cutscene close-up, a presenter on stage).
+  3. a camera shot in a changing scene when no facecam passes; else **none** with a reason under 220 characters
+     (it goes into the `render_failed` alert, which also states a stacked campaign's layout requirement).
+  Measurements go to `manifest.timings` (`facecam_detect`, `face_variation`, `camera_share`, `camera_face_h`). A
+  campaign `facecam_box` (percent of the frame) skips detection (only the presence check runs). Campaigns pinned to
+  `crop`/`fit` never look for a facecam. Known limit: a guest's camera in a corner looks like a facecam (nothing tells
+  who is who); review catches it. The per-source detection (`pick_facecam`, stored on `sources.facecam_json`) remains
+  only for the vision keyframe check, best effort. `cf source facecam <id> --candidate <id> | --window A-B
+  [--debug-image PATH]` shows the per-clip decision with every face group (nothing stored).
 - `saliency.py` + `crop_path.py` (pure): AutoFlip-style gameplay camera. One ffmpeg pass per clip (4 fps, 192 px
   grey) → per-sample column profile of the hottest frame-difference pixels (facecam masked). Per shot: stationary
   centre by default; stationary at the median when concentrated motion holds still off-centre; tracking only when

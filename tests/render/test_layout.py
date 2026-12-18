@@ -12,9 +12,11 @@ from clipforge.config import AppConfig
 from clipforge.qa.probe import ProbeResult
 from clipforge.render import campaign_overlay as co
 from clipforge.render import clip as clip_mod
+from clipforge.render import facecam as fc
 from clipforge.render import layout as lay
 from clipforge.render.encode import RenderError, maps_only_source_audio
 from clipforge.render.facecam import FacecamSpec, Presence
+from clipforge.render.reframe import FaceBox
 from clipforge.render.saliency import MotionSample
 from clipforge.schemas import CampaignIn, CampaignOverlay, FacecamBoxPct, PxBox, Rect
 from tests.render._media import needs_ffmpeg
@@ -365,3 +367,127 @@ def test_stacked_is_skipped_when_the_face_could_not_be_checked_for_movement(
     m = fakes.render(stacked_request(tmp_path), app_config)
     assert m.layout == "crop"
     assert "could not be checked for movement" in m.layout_reason
+
+
+# --- per-clip facecam decision (2026-12-18) ---------------------------------------------------------------------
+
+STREAMER = FaceBox(x=830, y=447, w=191, h=191, score=0.95)  # full-screen camera shot, 18 % of the frame height
+TIMES = tuple(fc.sample_times_in_windows([(20.0, 50.0)], 12))
+
+
+def overlay_decision() -> fc.ClipFacecamDecision:
+    return fc.ClipFacecamDecision(
+        kind="overlay", frames=12, requested=12, src_h=1080, box=FACECAM, face=PxBox(x=1572, y=764, w=100, h=110),
+        presence=GOOD, variation=20.0, hits=12, sample_times=TIMES,
+    )  # fmt: skip
+
+
+def camera_decision(face: FaceBox = STREAMER) -> fc.ClipFacecamDecision:
+    return fc.ClipFacecamDecision(
+        kind="camera_shot", frames=12, requested=12, src_h=1080,
+        face=PxBox(x=round(face.x), y=round(face.y), w=round(face.w), h=round(face.h)),
+        members=tuple((t, face) for t in TIMES), sample_times=TIMES, camera_share=1.0, variation=14.1, hits=12,
+    )  # fmt: skip
+
+
+def test_auto_game_clip_gets_stacked_from_its_own_frames(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = overlay_decision()
+    masks: list[Any] = []
+    fakes.motion_fn = lambda *a: masks.append(a[-1]) or []  # type: ignore[method-assign,func-returns-value]
+    m = fakes.render(request(tmp_path, content_kind="game"), app_config)
+    assert m.layout == "stacked"
+    assert fakes.clip_facecam_calls == [(20.0, 50.0)]
+    assert fakes.presence_calls == 0  # the decision already checked the clip's own crops
+    assert masks == [FACECAM]  # the facecam is masked out of the gameplay motion
+    assert m.crop_plan is not None
+    assert all(c.facecam == FACECAM for c in m.crop_plan.shots)
+    assert "stacked: facecam at x 1400, y 700" in m.layout_reason
+    assert m.timings["face_variation"] == 20.0
+    assert "facecam_detect" in m.timings
+    compliance.assert_render_manifest(m)
+
+
+@pytest.mark.parametrize("layout", ["auto", "stacked"])
+def test_a_camera_shot_clip_renders_as_a_face_crop(tmp_path: Path, app_config: AppConfig, layout: str) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = camera_decision()
+    m = fakes.render(request(tmp_path, content_kind="game", layout=layout), app_config)
+    assert m.layout == "crop"
+    assert m.crop_plan is not None
+    assert all(c.mode == "face" for c in m.crop_plan.shots)
+    centre = STREAMER.x + STREAMER.w / 2
+    assert all(c.x <= centre <= c.x + c.w for c in m.crop_plan.shots)
+    x = m.crop_plan.shots[0].x
+    assert f"crop=606:1080:{x}:0" in graph_of(fakes)
+    assert m.face_rect is not None
+    assert m.hook_rect is not None
+    assert m.ad_label_rect is not None
+    assert not m.hook_rect.intersects(m.face_rect)
+    assert not m.ad_label_rect.intersects(m.face_rect)
+    assert "full-screen camera shot -> face crop (face 18% of the frame height in 12 of 12 frames" in m.layout_reason
+    assert m.timings["camera_face_h"] == pytest.approx(0.177, abs=0.001)
+    assert fakes.motion_calls == 0  # no gameplay motion pass for a face crop
+    assert fakes.presence_calls == 0
+    compliance.assert_render_manifest(m)
+
+
+def test_a_face_high_in_the_frame_moves_the_hook_under_it(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = camera_decision(FaceBox(x=830, y=150, w=200, h=200, score=0.95))
+    m = fakes.render(request(tmp_path, content_kind="game", layout="stacked"), app_config)
+    assert m.layout == "crop"
+    assert m.face_rect is not None
+    assert m.hook_rect is not None
+    assert m.hook_rect.y0 > m.face_rect.y1  # the default spot would cover the face
+    compliance.assert_render_manifest(m)
+
+
+def test_a_face_crop_is_refused_when_the_texts_would_cover_the_face(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = camera_decision(FaceBox(x=830, y=200, w=420, h=420, score=0.95))  # fills the frame
+    with pytest.raises(RenderError, match="no layout fits this clip: stacked: no clear place for the hook"):
+        fakes.render(request(tmp_path, content_kind="game", layout="stacked"), app_config)
+
+
+def test_a_stacked_campaign_gets_a_precise_short_reason(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    reason = "no live facecam in 8 of 12 frames (best spot 4/12); streamer on camera in 6/12, needs 8"
+    fakes.clip_facecam = fc.ClipFacecamDecision(kind="none", frames=12, requested=12, reason=reason)
+    with pytest.raises(RenderError) as exc:
+        fakes.render(request(tmp_path, content_kind="game", layout="stacked"), app_config)
+    assert str(exc.value) == f"no layout fits this clip: stacked: {reason}"
+    assert len(str(exc.value)) < 250
+
+
+def test_a_manual_campaign_box_skips_per_clip_detection(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    fakes.presence = GOOD
+    spec = FacecamSpec(origin="campaign", box_pct=FacecamBoxPct(x_pct=72.9, y_pct=64.8, w_pct=23.1, h_pct=24.4))
+    assert fakes.render(request(tmp_path, content_kind="game", facecam=spec), app_config).layout == "stacked"
+    assert fakes.clip_facecam_calls == []
+    assert fakes.presence_calls == 1
+
+
+@pytest.mark.parametrize("layout", ["crop", "fit"])
+def test_pinned_crop_and_fit_never_look_for_a_facecam(tmp_path: Path, app_config: AppConfig, layout: str) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = camera_decision()
+    assert fakes.render(request(tmp_path, content_kind="game", layout=layout), app_config).layout == layout
+    assert fakes.clip_facecam_calls == []
+
+
+def test_talk_content_never_looks_for_a_facecam(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()
+    fakes.clip_facecam = overlay_decision()
+    m = fakes.render(request(tmp_path), app_config)
+    assert m.layout == "crop"
+    assert fakes.clip_facecam_calls == []
+
+
+def test_without_a_facecam_auto_falls_back_to_the_gameplay_crop(tmp_path: Path, app_config: AppConfig) -> None:
+    fakes = Fakes()  # the default decision finds nothing
+    m = fakes.render(request(tmp_path, content_kind="game"), app_config)
+    assert m.layout == "crop"
+    assert fakes.clip_facecam_calls == [(20.0, 50.0)]
+    assert "stacked: no facecam in the clip" in m.layout_reason

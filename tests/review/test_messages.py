@@ -58,8 +58,33 @@ def test_morning_summary_counts_new_clips_and_logged_problems(factory: Factory, 
         ev.at = since + timedelta(hours=1)
     text = morning_summary_text(session, since)
     assert text.startswith("1 new clip below. Tap Approve")
-    assert "1 thing went wrong overnight" in text
+    assert "1 more good moment couldn't be made into a clip (the video step failed)" in text
+    assert "went wrong" not in text  # the lost moment is named, not counted again
     assert "ValueError" not in text
+
+
+def test_morning_summary_names_good_moments_lost_at_the_render_step(factory: Factory, session: Session) -> None:
+    """2026-12-17/18: the rerun found moments scoring 92, 87 and 80, all lost at the render step (facecam), and the
+    summary said "no new streams from your streamers, or nothing good enough" and "nothing for you to do"."""
+    since = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    factory.campaign()
+    for cand in (79, 80, 78):
+        alerts.raise_alert(
+            session, alerts.RENDER_FAILED, cand,
+            f"candidate {cand}: render failed (retried next night): RenderError: no layout fits this clip: stacked: "
+            "no live facecam in 8 of 12 frames",
+        )  # fmt: skip
+    alerts.raise_alert(session, alerts.PIPELINE_EMPTY, "nightly", "Nightly run produced no clips")
+    for ev in session.query(EventRow):
+        ev.at = since + timedelta(minutes=5)
+    text = morning_summary_text(session, since, rerun=True)
+    assert text.startswith(
+        "No new clips: I found 3 good moments but couldn't turn them into clips (the facecam check failed). "
+        "I'm checking why (next message)."
+    )
+    assert "no new streams" not in text
+    assert "went wrong" not in text  # the 3 moments are named once, not counted again as problems
+    assert "Nothing for you to do" not in text
 
 
 def test_morning_summary_never_calls_old_clips_new(factory: Factory, session: Session) -> None:
@@ -72,7 +97,7 @@ def test_morning_summary_never_calls_old_clips_new(factory: Factory, session: Se
         ev.at = since - timedelta(days=1)
     text = morning_summary_text(session, since)
     assert text.startswith("No new clips today")
-    assert "1 clip from earlier still waits for you: type /queue" in text
+    assert "1 clip from earlier still waits for you: type /queue to get it again" in text
     assert "below" not in text
     fresh = factory.clip()
     transition(session, fresh, ClipState.PENDING_REVIEW)

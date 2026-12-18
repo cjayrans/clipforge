@@ -338,3 +338,16 @@ def test_overlay_swapped_after_check_refuses_render(
     with pytest.raises(RenderError, match="changed after it was checked"):
         fakes.render(request(tmp_path, overlay=overlay_cfg()), app_config)
     assert fakes.args is None
+
+
+def test_the_spot_under_the_face_is_tried_only_for_a_face_crop(app_config: AppConfig) -> None:
+    """2026-12-18: a full-screen camera shot is a face crop (a face, no facecam panel); its hook may go just under a
+    face high in the frame. Stacked (panel) and plain gameplay crops (no face) keep their spots."""
+    styles = list(app_config.styles.values())
+    face = Rect(x0=300, y0=200, x1=800, y1=700)
+    half = co.hook_half_height(styles)
+    under = round(face.y1 + co.MARGIN_PX + half)
+    assert co.hook_spots(styles, None, None, face) == [co.DEFAULT_HOOK_CY, under]
+    assert co.hook_spots(styles, None, None) == [co.DEFAULT_HOOK_CY]
+    panel = Rect(x0=0, y0=0, x1=1080, y1=640)
+    assert under not in co.hook_spots(styles, None, panel, face)

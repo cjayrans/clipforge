@@ -90,6 +90,18 @@ async def send_pending_previews(factory: sessionmaker[Session], settings: Settin
     return handled
 
 
+async def resend_pending_previews(factory: sessionmaker[Session], settings: Settings, notifier: Notifier) -> int:
+    """`/queue` (2026-12-18): send every clip waiting for review again, video + Approve/Reject buttons (the earlier
+    messages can be far up the chat or gone). Returns how many were sent."""
+    with session_scope(factory) as session:
+        ids = list(
+            session.scalars(select(ClipRow.id).where(ClipRow.state == ClipState.PENDING_REVIEW).order_by(ClipRow.id))
+        )
+        for clip_id in ids:
+            set_flag(session, preview_flag(clip_id), "")  # not the current render stamp: due again
+    return await send_pending_previews(factory, settings, notifier) if ids else 0
+
+
 def vod_flag(proposal_id: int) -> str:
     return f"vod_proposal_sent:{proposal_id}"
 

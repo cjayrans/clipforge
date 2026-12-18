@@ -105,6 +105,12 @@ the diff, and a PR is open against `main` with a summary of verified external fa
       one clip-making run at a time with a visible run marker; honest assistant failures (`assistant_failed`);
       facecam liveness cut-off 6.0 -> 2.5 from measured data (photo 0.4-0.9, calm live 5.7-5.9); discovery screens
       Music / Sound Campaign categories for free and masks "an hour ago"-type phrases (was ~$2/day of Sonnet).
+- [x] P2.3e Facecam per clip (2026-12-18): one stream had three layouts and the per-source box picked a curtain, so
+      moments scoring 92/87/80 were lost. The renderer decides each clip from 12 of its own frames (overlay facecam ->
+      stacked; streamer on full-screen camera in a still scene -> face-following crop, also for stacked campaigns);
+      checked on 7 real windows and 2 real renders. Summary names moments lost at render; `render_failed` alerts state
+      a stacked campaign's layout rule; `/queue` re-sends waiting clips with their buttons; `cf selftest` fails when a
+      service runs another build; `make up` refuses while a clip-making run is going (FORCE=1).
 - [x] P2.4 End-to-end test (PRD §7.2) fully mocked.
 - [x] P2.5 Remove every `xfail` in `tests/compliance/`; all pass.
 - [x] P2.6 Make targets work end to end; `make up` runs both services healthy.
