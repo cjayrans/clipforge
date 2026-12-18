@@ -201,3 +201,14 @@ def test_asking_changes_nothing_but_its_own_log(secret_settings: Settings, db: s
     assert "sig=zzz" not in body
     with session_scope(db) as s:
         assert KEY not in (assistant.load_history(s, NOW)[0]["q"])
+
+
+def test_tonight_lists_the_planned_slots_before_any_approval(secret_settings: Settings, session: Session) -> None:
+    """2026-12-18: with no evening row yet it told Carson "slots start at 20:30" on a Friday (weekday slots 20:10)."""
+    friday = datetime(2026, 12, 18, 14, 0, tzinfo=UTC)  # 09:00 in New York
+    lines = assistant._tonight(session, secret_settings, friday)
+    assert lines[0] == "Tonight (Fri Dec 18): not armed yet (he has not tapped Post tonight)"
+    assert "- slot 20:10: empty" in lines
+    assert "- slot 20:30: empty" not in lines
+    saturday = assistant._tonight(session, secret_settings, friday + timedelta(days=1))
+    assert "- slot 20:30: empty" in saturday

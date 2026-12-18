@@ -165,6 +165,10 @@ def _tonight(session: Session, settings: Settings, now: datetime) -> list[str]:
         state = "armed (he tapped Post tonight)"
     lines = [f"Tonight ({day:%a %b %d}): {state}"]
     slots = [Slot.model_validate(s) for s in row.slots_json] if row is not None and row.slots_json else []
+    if not slots:  # 2026-12-18: without tonight's row it guessed "20:30" on a Friday; give the exact planned times
+        from clipforge.publish.slots import plan_slots
+
+        slots = plan_slots(settings.app, day)
     for slot in slots:
         label = "empty"
         if slot.clip_id is not None:
